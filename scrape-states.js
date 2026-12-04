@@ -17,6 +17,7 @@
  *                       Texas     — Texas Lottery CSV downloads
  *                       Pennsylvania — PA Lottery results feed (recent draws;
  *                                      history builds from here forward)
+ *                       Québec    — Loto-Québec La Quotidienne 3 / 4 results
  *
  * Every source is wrapped on its own: one state failing never blocks the rest
  * and never wipes data we already have.
@@ -146,6 +147,7 @@ const STATES = {
   NY: { name: 'New York', games: { 3: 'Numbers', 4: 'Win 4' }, times: { m: 'Midday', e: 'Evening' } },
   TX: { name: 'Texas', games: { 3: 'Pick 3', 4: 'Daily 4' }, times: { mo: 'Morning', d: 'Day', e: 'Evening', n: 'Night' } },
   PA: { name: 'Pennsylvania', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Day', e: 'Evening' } },
+  QC: { name: 'Québec', games: { 3: 'Quotidienne 3', 4: 'Quotidienne 4' }, times: { e: 'Evening' } },
 };
 
 async function getText(url) {
@@ -220,9 +222,82 @@ async function pullPA() {
   return s;
 }
 
+// Loto-Québec: one drawing a day at 10:30 pm ET. Past years come from the
+// official "Résultats des dernières années" table (plain HTML: date, Q2, Q3,
+// Q4). The current year isn't in that table, so recent days are read from the
+// official results page for each date (rendered in a browser).
+const QC_BASE = 'https://loteries.lotoquebec.com/fr/loteries/la-quotidienne-resultats';
+
+function parseQcYear(html) {
+  const s = { '3e': [], '4e': [] };
+  for (const m of html.matchAll(/<td class="date">(\d{4}-\d{2}-\d{2})<\/td>([\s\S]*?)<\/tr>/g)) {
+    for (const c of m[2].matchAll(/<td[^>]*>\s*(\d+)\s*<\/td>/g)) {
+      const v = c[1];
+      if (v.length === 3) s['3e'].push([m[1], v]);
+      if (v.length === 4) s['4e'].push([m[1], v]);
+    }
+  }
+  return s;
+}
+
+const FR_MONTHS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+
+async function pullQC(existing) {
+  const s = { '3e': [], '4e': [] };
+  const add = (got) => { for (const k of ['3e', '4e']) s[k].push(...got[k]); };
+  const nowY = etNow().getFullYear();
+  const have = existing?.streams?.['3e']?.length || 0;
+  const firstYear = BACKFILL || have < 1000 ? 2010 : nowY - 1;
+  for (let y = firstYear; y <= nowY; y++) {
+    try {
+      const got = parseQcYear(await getText(`${QC_BASE}?annee=${y}&widget=resultats-anterieurs&noProduit=207`));
+      add(got);
+      console.log(`QC ${y}: ${got['3e'].length} days`);
+    } catch (err) {
+      console.error(`QC ${y}: FAILED — ${err.message}`);
+    }
+  }
+  // Recent days: anything in the last 40 days we don't have yet.
+  const known = new Set([...(existing?.streams?.['3e'] || []), ...s['3e']].map((r) => r[0]));
+  const want = [];
+  const today = etNow();
+  for (let i = 0; i <= 40; i++) {
+    const d = new Date(today); d.setDate(d.getDate() - i);
+    const iso_ = iso(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    if (!known.has(iso_)) want.push(iso_);
+  }
+  if (want.length) {
+    const { chromium } = require('playwright');
+    const browser = await chromium.launch();
+    try {
+      const page = await (await browser.newContext({ userAgent: UA, locale: 'fr-CA' })).newPage();
+      for (const d of want) {
+        try {
+          await page.goto(`${QC_BASE}?date=${d}`, { waitUntil: 'networkidle', timeout: 45000 });
+          const text = await page.evaluate(() => (document.querySelector('#lqZoneOutputOutilsResultats') || document.body).innerText);
+          const [y, mo, da] = d.split('-').map(Number);
+          const label = `${da} ${FR_MONTHS[mo - 1]} ${y}`;
+          if (!text.includes(label)) continue;            // no drawing that day (or not posted yet)
+          const nums = [...text.slice(text.indexOf(label)).matchAll(/^\s*(\d{2,7})\s*$/gm)].map((m) => m[1]);
+          const q3 = nums.find((n) => n.length === 3);
+          const q4 = nums.find((n) => n.length === 4);
+          if (q3) s['3e'].push([d, q3]);
+          if (q4) s['4e'].push([d, q4]);
+        } catch (err) {
+          console.error(`QC ${d}: FAILED — ${err.message}`);
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+  if (!s['3e'].length && !have) throw new Error('no rows');
+  return s;
+}
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
-  const pulls = { NY: pullNY, TX: pullTX, PA: pullPA };
+  const pulls = { NY: pullNY, TX: pullTX, PA: pullPA, QC: () => pullQC(data.states.QC) };
   let added = 0;
   for (const [code, fn] of Object.entries(pulls)) {
     try {
@@ -243,7 +318,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec results. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
