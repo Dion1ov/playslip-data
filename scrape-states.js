@@ -281,7 +281,7 @@ async function pullQC(existing) {
       for (const d of want) {
         try {
           const [y, mo, da] = d.split('-').map(Number);
-          const label = `${da} ${FR_MONTHS[mo - 1]} ${y}`;
+          const label = `${da === 1 ? "1er" : da} ${FR_MONTHS[mo - 1]} ${y}`;   // French: "1er décembre"
           await page.goto(`${QC_BASE}?date=${d}`, { waitUntil: 'domcontentloaded', timeout: 45000 });
           await page.waitForFunction((l) => document.body.innerText.includes(l), label, { timeout: 15000 }).catch(() => {});
           const text = await page.evaluate(() => (document.querySelector('#lqZoneOutputOutilsResultats') || document.body).innerText);
