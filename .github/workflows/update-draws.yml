@@ -20,6 +20,10 @@ on:
         description: 'Pull Daily 3 / Daily 4 history back as far as Michigan has it (one time)'
         type: boolean
         default: false
+      backfill_states:
+        description: 'Re-pull every Ohio year from 2011 (one time)'
+        type: boolean
+        default: false
 
   # GitHub's scheduler has never once fired for this repo — 20 days, 7 runs,
   # all manual. The `schedule:` block above is kept in case it ever starts
@@ -70,13 +74,21 @@ jobs:
           # Run by hand with backfill_digits = true to pull older Daily 3 / Daily 4 years.
           DIGIT_BACKFILL: ${{ github.event.inputs.backfill_digits == 'true' && '1' || '' }}
 
+      # Ohio (full state) + other states for All states tonight / follow record.
+      # Never fails the run: Michigan results above are what matter most.
+      - name: Pull Ohio + other states
+        continue-on-error: true
+        run: node scrape-states.js
+        env:
+          BACKFILL_STATES: ${{ github.event.inputs.backfill_states == 'true' && '1' || '' }}
+
       - name: Commit if changed
         run: |
-          if [[ -n "$(git status --porcelain data/mi-draws.json)" ]]; then
+          if [[ -n "$(git status --porcelain data/)" ]]; then
             git config user.name  "playslip-bot"
             git config user.email "actions@github.com"
-            git add data/mi-draws.json
-            git commit -m "Update Michigan draw results ($(date -u +%Y-%m-%d))"
+            git add data/mi-draws.json data/oh-draws.json data/us-draws.json
+            git commit -m "Update draw results ($(date -u +%Y-%m-%d))"
 
             # The scrape takes ~3 minutes. If anything else pushed to main in
             # that window, a plain `git push` is rejected non-fast-forward and
