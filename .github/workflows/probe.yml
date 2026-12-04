@@ -1,0 +1,10 @@
+name: probe
+on: { push: { branches: [probe] }, workflow_dispatch: {} }
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - run: node probe.js https://www.lotteryusa.com/ohio/pick-3/year "https://www.lotteryusa.com/ohio/pick-3/year?year=2005" https://www.lotteryusa.com/illinois/pick-4/year https://www.lotteryusa.com/states/ https://www.lotteryusa.com/
