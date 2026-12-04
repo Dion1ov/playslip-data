@@ -1,17 +1,11 @@
-const { chromium } = require('playwright');
 const UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
 (async () => {
-  const b = await chromium.launch(); const ctx = await b.newContext({userAgent:UA, locale:'fr-CA'}); const p = await ctx.newPage();
-  const seen=[]; p.on('request', r => { const u=r.url(); if (/lotoquebec/.test(u) && !/\.(css|png|svg|woff2?|js|jpg|gif)(\?|$)/.test(u) && !/mel\/|didomi|endpoints\/avis/.test(u)) seen.push(r.method()+' '+u+' '+(r.postData()||'').slice(0,200)); });
-  await p.goto('https://loteries.lotoquebec.com/fr/loteries/la-quotidienne-resultats?outil=anterieurs#res',{waitUntil:'networkidle',timeout:45000});
-  const sel = p.locator('#lqZoneOutputOutilsResultats select').first();
-  console.log('SELECT HTML', (await sel.evaluate(e=>e.outerHTML.slice(0,300)+' name='+e.name+' form='+(e.form&&e.form.outerHTML.slice(0,300)))));
-  await sel.selectOption('2024'); await p.waitForTimeout(4000); await p.waitForLoadState('networkidle').catch(()=>{});
-  console.log('URL', p.url());
-  const z = await p.evaluate(()=>{const e=document.querySelector('#lqZoneOutputOutilsResultats'); return e? e.innerText : 'nozone';});
-  console.log('LEN', z.length); console.log(z.slice(0,1500).replace(/\n+/g,' | ')); console.log('...'); console.log(z.slice(-600).replace(/\n+/g,' | '));
-  const html = await p.evaluate(()=>{const e=document.querySelector('#lqZoneOutputOutilsResultats'); return e? e.innerHTML : '';});
-  const i = html.indexOf('2024'); console.log('HTML', html.slice(i, i+2500).replace(/\s+/g,' '));
-  console.log('REQS\n'+seen.slice(-15).join('\n'));
-  await b.close();
+  for (const q of ['annee=2024&widget=resultats-anterieurs&noProduit=207','annee=2024&widget=resultats-anterieurs&noProduit=206']) {
+  const u='https://loteries.lotoquebec.com/fr/loteries/la-quotidienne-resultats?'+q;
+  const r = await fetch(u,{headers:{'user-agent':UA}}); const t = await r.text();
+  console.log('=====', u, r.status, r.headers.get('content-type'), t.length);
+  const txt = t.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/g,'').replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
+  const i = txt.search(/janv|2024-01|01\/01/i); console.log(txt.slice(Math.max(0,i-300), i+2500));
+  const j = t.search(/janv|2024-01-0/i); console.log('RAW', t.slice(Math.max(0,j-800), j+1500).replace(/\s+/g,' '));
+  }
 })();
