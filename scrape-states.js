@@ -229,13 +229,17 @@ async function pullPA() {
 const QC_BASE = 'https://loteries.lotoquebec.com/fr/loteries/la-quotidienne-resultats';
 
 function parseQcYear(html) {
+  // Works for both page styles (quoted and minified attributes): strip to
+  // text, then walk it. A date starts a row; the first 3-digit and first
+  // 4-digit numbers after it are that day's Quotidienne 3 and 4.
   const s = { '3e': [], '4e': [] };
-  for (const m of html.matchAll(/<td class="date">(\d{4}-\d{2}-\d{2})<\/td>([\s\S]*?)<\/tr>/g)) {
-    for (const c of m[2].matchAll(/<td[^>]*>\s*(\d+)\s*<\/td>/g)) {
-      const v = c[1];
-      if (v.length === 3) s['3e'].push([m[1], v]);
-      if (v.length === 4) s['4e'].push([m[1], v]);
-    }
+  const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ');
+  let date = null, got3 = false, got4 = false;
+  for (const tok of text.split(/\s+/)) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) { date = tok; got3 = got4 = false; continue; }
+    if (!date || !/^\d+$/.test(tok)) continue;
+    if (tok.length === 3 && !got3) { s['3e'].push([date, tok]); got3 = true; }
+    else if (tok.length === 4 && !got4) { s['4e'].push([date, tok]); got4 = true; }
   }
   return s;
 }

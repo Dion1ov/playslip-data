@@ -1,6 +1,7 @@
-const UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
-(async () => { for (const y of [2025, 2026]) {
-  const r = await fetch(`https://loteries.lotoquebec.com/fr/loteries/la-quotidienne-resultats?annee=${y}&widget=resultats-anterieurs&noProduit=207`,{headers:{'user-agent':UA}}); const t=await r.text();
-  console.log('=====',y,r.status,t.length); const j=t.search(/class="date"/); console.log(j, t.slice(Math.max(0,j-1500), j+800).replace(/\s+/g,' '));
-  const k=t.search(/Aucun|aucun|disponible/); console.log('MSG', k, t.slice(Math.max(0,k-300),k+300).replace(/\s+/g,' '));
+const UA='Mozilla/5.0';
+const src=require('fs').readFileSync('scrape-states.js','utf8'); const fn=src.slice(src.indexOf('function parseQcYear'), src.indexOf('const FR_MONTHS'));
+const parseQcYear = eval('('+fn+')');
+(async () => { for (const y of [2025, 2024]) {
+  const t=await (await fetch(`https://loteries.lotoquebec.com/fr/loteries/la-quotidienne-resultats?annee=${y}&widget=resultats-anterieurs&noProduit=207`,{headers:{'user-agent':UA}})).text();
+  const s=parseQcYear(t); console.log('=====',y,s['3e'].length,s['4e'].length,JSON.stringify(s['3e'].slice(0,3)),JSON.stringify(s['4e'].slice(-2)));
 }})();
