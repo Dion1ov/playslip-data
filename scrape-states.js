@@ -1,0 +1,255 @@
+/**
+ * PlaySlip — Ohio + other states results updater
+ *
+ * Runs in GitHub Actions right after the Michigan updater (scrape.js).
+ * Official sources only:
+ *
+ *   data/oh-draws.json  Ohio Pick 3 / Pick 4 / Pick 5 (midday + evening),
+ *                       same shape as mi-draws.json so the app's lookup,
+ *                       Hot list and Lining Up engines work on it unchanged.
+ *                       Source: Ohio Lottery "Winning Numbers Annual Archive"
+ *                       spreadsheet — the same year button a person clicks.
+ *                       2011 to today.
+ *
+ *   data/us-draws.json  Other states' Pick 3 / Pick 4 for "All states tonight"
+ *                       and the "Other states" follow record.
+ *                       New York  — NY State Open Data (Numbers / Win 4)
+ *                       Texas     — Texas Lottery CSV downloads
+ *                       Pennsylvania — PA Lottery results feed (recent draws;
+ *                                      history builds from here forward)
+ *
+ * Every source is wrapped on its own: one state failing never blocks the rest
+ * and never wipes data we already have.
+ *
+ * BACKFILL_STATES=1 pulls every Ohio year from 2011 (one time, ~2 min).
+ */
+
+const fs = require('fs');
+const path = require('path');
+
+const OH_PATH = path.join(__dirname, 'data', 'oh-draws.json');
+const US_PATH = path.join(__dirname, 'data', 'us-draws.json');
+const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
+const BACKFILL = process.env.BACKFILL_STATES === '1';
+/** Other-state history kept from this date on (keeps the file phone-sized). */
+const US_SINCE = '2010-01-01';
+
+const etNow = () => new Date(new Date().toLocaleString('en-US', { timeZone: 'America/New_York' }));
+const iso = (y, m, d) => `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+function readJson(p, fallback) {
+  try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; }
+}
+
+/** Merge rows into a stream: newest first, one row per date (latest source wins). */
+function mergeRows(existing = [], incoming = []) {
+  const byDate = new Map(existing.map((r) => [r[0], r]));
+  let fresh = 0;
+  for (const r of incoming) {
+    const had = byDate.get(r[0]);
+    if (!had) fresh++;
+    if (!had || had[1] !== r[1]) byDate.set(r[0], r);
+  }
+  const rows = [...byDate.values()].sort((a, b) => (a[0] < b[0] ? 1 : a[0] > b[0] ? -1 : 0));
+  return { rows, fresh };
+}
+
+// ── Ohio ──────────────────────────────────────────────────────────────────
+
+const OH_ARCHIVE = 'https://www.ohiolottery.com/winning-numbers/check-your-numbers/winning-numbers-archive';
+
+/**
+ * Annual CSV: "Day - Draw, Date, Pick 3, Pick 4, Pick 5, Classic Lotto, ..."
+ *   WED - EVE,1/1/2025,381,3475,94598,,,...
+ * Pick numbers keep their leading zeros in the raw file ("0952", "07324").
+ */
+function parseOhioCsv(text) {
+  const out = { d3m: [], d3e: [], d4m: [], d4e: [], d5m: [], d5e: [] };
+  for (const line of text.split(/\r?\n/).slice(1)) {
+    const c = line.split(',');
+    if (c.length < 5) continue;
+    const draw = /-\s*(MID|EVE)/i.exec(c[0]);
+    const dm = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec((c[1] || '').trim());
+    if (!draw || !dm) continue;
+    const date = iso(dm[3], dm[1], dm[2]);
+    const t = draw[1].toUpperCase() === 'MID' ? 'm' : 'e';
+    [[3, c[2]], [4, c[3]], [5, c[4]]].forEach(([n, v]) => {
+      const s = String(v || '').trim();
+      if (!/^\d+$/.test(s) || s.length > n) return;
+      out[`d${n}${t}`].push([date, s.padStart(n, '0')]);
+    });
+  }
+  return out;
+}
+
+async function pullOhio() {
+  const { chromium } = require('playwright');
+  const data = readJson(OH_PATH, {
+    generated: '', source: 'Ohio Lottery official Winning Numbers Annual Archive (ohiolottery.com)',
+    coverage: '', streams: {},
+  });
+  const now = etNow();
+  const year = now.getFullYear();
+  const haveAny = Object.keys(data.streams).length > 0;
+  let years;
+  if (BACKFILL || !haveAny) {
+    years = [];
+    for (let y = year; y >= 2011; y--) years.push(y);
+  } else {
+    years = [year];
+    if (now.getMonth() === 0 && now.getDate() <= 7) years.push(year - 1);
+  }
+
+  const browser = await chromium.launch();
+  let added = 0;
+  try {
+    const ctx = await browser.newContext({ acceptDownloads: true, userAgent: UA });
+    const page = await ctx.newPage();
+    await page.goto(OH_ARCHIVE, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    for (const y of years) {
+      try {
+        const btn = page.locator('button', { hasText: new RegExp(`^\\s*${y}\\s*$`) }).first();
+        await btn.waitFor({ timeout: 30000 });
+        const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), btn.click()]);
+        const text = fs.readFileSync(await dl.path(), 'utf8');
+        const parsed = parseOhioCsv(text);
+        const n = Object.values(parsed).reduce((a, r) => a + r.length, 0);
+        if (n < 10) throw new Error(`only ${n} rows`);
+        for (const [k, rows] of Object.entries(parsed)) {
+          const m = mergeRows(data.streams[k], rows);
+          data.streams[k] = m.rows;
+          added += m.fresh;
+        }
+        console.log(`OH ${y}: ${n} rows`);
+      } catch (err) {
+        console.error(`OH ${y}: FAILED — ${err.message}`);
+      }
+    }
+  } finally {
+    await browser.close();
+  }
+
+  const firsts = Object.values(data.streams).map((r) => r.at(-1)?.[0]).filter(Boolean).sort();
+  const lasts = Object.values(data.streams).map((r) => r[0]?.[0]).filter(Boolean).sort();
+  if (lasts.length) {
+    data.generated = lasts.at(-1);
+    data.coverage = `${firsts[0]} to ${lasts.at(-1)}`;
+    fs.writeFileSync(OH_PATH, JSON.stringify(data));
+  }
+  console.log(`OH: +${added} new`);
+  return added;
+}
+
+// ── Other states ──────────────────────────────────────────────────────────
+
+const STATES = {
+  NY: { name: 'New York', games: { 3: 'Numbers', 4: 'Win 4' }, times: { m: 'Midday', e: 'Evening' } },
+  TX: { name: 'Texas', games: { 3: 'Pick 3', 4: 'Daily 4' }, times: { mo: 'Morning', d: 'Day', e: 'Evening', n: 'Night' } },
+  PA: { name: 'Pennsylvania', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Day', e: 'Evening' } },
+};
+
+async function getText(url) {
+  const res = await fetch(url, { headers: { 'user-agent': UA } });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.text();
+}
+
+async function pullNY() {
+  const rows = JSON.parse(await getText(
+    `https://data.ny.gov/resource/hsys-3def.json?$limit=50000&$order=draw_date%20DESC&$where=draw_date>='${US_SINCE}T00:00:00'`));
+  const s = { '3m': [], '3e': [], '4m': [], '4e': [] };
+  for (const r of rows) {
+    const d = String(r.draw_date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+    // Open Data drops leading zeros ("88" is 088), so pad back.
+    const put = (k, v, n) => { const t = String(v ?? '').trim(); if (/^\d+$/.test(t) && t.length <= n) s[k].push([d, t.padStart(n, '0')]); };
+    put('3m', r.midday_daily, 3); put('3e', r.evening_daily, 3);
+    put('4m', r.midday_win_4, 4); put('4e', r.evening_win_4, 4);
+  }
+  if (s['3e'].length < 100) throw new Error(`only ${s['3e'].length} rows`);
+  return s;
+}
+
+async function pullTX() {
+  const base = 'https://www.texaslottery.com/export/sites/lottery/Games';
+  const files = [
+    ['3', 'Pick_3', 'pick3', 3], ['4', 'Daily_4', 'daily4', 4],
+  ];
+  const times = { mo: 'morning', d: 'day', e: 'evening', n: 'night' };
+  const s = {};
+  for (const [g, dir, stem, n] of files) {
+    for (const [t, word] of Object.entries(times)) {
+      try {
+        const csv = await getText(`${base}/${dir}/Winning_Numbers/${stem}${word}.csv`);
+        // "Pick 3 Night,10,25,1993,3,2,9,,"  →  game, month, day, year, digits..., extras
+        const rows = [];
+        for (const line of csv.split(/\r?\n/)) {
+          const c = line.split(',');
+          if (c.length < 4 + n) continue;
+          const d = iso(c[3].trim(), c[1].trim(), c[2].trim());
+          const digits = c.slice(4, 4 + n).map((x) => x.trim());
+          if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || digits.some((x) => !/^\d$/.test(x)) || d < US_SINCE) continue;
+          rows.push([d, digits.join('')]);
+        }
+        s[g + t] = rows.sort((a, b) => (a[0] < b[0] ? 1 : -1));
+      } catch (err) {
+        console.error(`TX ${stem}${word}: FAILED — ${err.message}`);
+      }
+    }
+  }
+  if (!Object.keys(s).length) throw new Error('no Texas files');
+  return s;
+}
+
+async function pullPA() {
+  // The feed returns the latest drawing of every PA daily game; we keep the
+  // Pick 3 / Pick 4 day + evening rows. History grows from here forward.
+  const json = JSON.parse(await getText('https://www.palottery.pa.gov/Custom/feeds/DrawingsData.aspx?game=pick%204'));
+  const s = { '3m': [], '3e': [], '4m': [], '4e': [] };
+  for (const r of Array.isArray(json) ? json : []) {
+    const name = String(r.DrawingName || '').toUpperCase();
+    const g = /PICK\s*([34])\b/.exec(name);
+    const t = /\(DAY\)/.test(name) ? 'm' : /\(EVENING\)/.test(name) ? 'e' : null;
+    const dm = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(r.DrawingDateAsString || ''));
+    if (!g || !t || !dm) continue;
+    const n = Number(g[1]);
+    const digits = (r.DrawingNumbersAsList || []).slice(0, n).join('');   // skip the Wild Ball
+    if (!new RegExp(`^\\d{${n}}$`).test(digits)) continue;
+    s[g[1] + t].push([iso(dm[3], dm[1], dm[2]), digits]);
+  }
+  return s;
+}
+
+async function pullOthers() {
+  const data = readJson(US_PATH, { generated: '', note: '', states: {} });
+  const pulls = { NY: pullNY, TX: pullTX, PA: pullPA };
+  let added = 0;
+  for (const [code, fn] of Object.entries(pulls)) {
+    try {
+      const got = await fn();
+      const st = data.states[code] || { ...STATES[code], streams: {} };
+      Object.assign(st, STATES[code]);
+      for (const [k, rows] of Object.entries(got)) {
+        const m = mergeRows(st.streams[k], rows.filter((r) => r[0] >= US_SINCE));
+        st.streams[k] = m.rows;
+        added += m.fresh;
+      }
+      data.states[code] = st;
+      const total = Object.values(st.streams).reduce((a, r) => a + r.length, 0);
+      console.log(`${code}: ${total} drawings`);
+    } catch (err) {
+      console.error(`${code}: FAILED — ${err.message}`);
+    }
+  }
+  const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
+  data.generated = lasts.at(-1) || data.generated;
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed. Rows [date, digits], newest first.';
+  fs.writeFileSync(US_PATH, JSON.stringify(data));
+  console.log(`US: +${added} new`);
+  return added;
+}
+
+(async () => {
+  try { await pullOhio(); } catch (err) { console.error('OH: FAILED —', err.message); }
+  try { await pullOthers(); } catch (err) { console.error('US: FAILED —', err.message); }
+})();
