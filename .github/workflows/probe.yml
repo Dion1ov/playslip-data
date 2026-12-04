@@ -1,5 +1,5 @@
 name: probe
-on: { push: { branches: [probe] }, workflow_dispatch: {} }
+on: { push: { branches: [probe] } }
 jobs:
   p:
     runs-on: ubuntu-latest
@@ -7,4 +7,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '20' }
-      - run: node probe.js https://www.lotteryusa.com/ohio/pick-3/year "https://www.lotteryusa.com/ohio/pick-3/year?year=2005" https://www.lotteryusa.com/illinois/pick-4/year https://www.lotteryusa.com/states/ https://www.lotteryusa.com/
+      - run: npm init -y >/dev/null && npm install playwright >/dev/null && npx playwright install --with-deps chromium >/dev/null
+      - run: node probe.js
