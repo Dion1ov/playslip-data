@@ -261,11 +261,14 @@ async function pullQC(existing) {
       console.error(`QC ${y}: FAILED — ${err.message}`);
     }
   }
-  // Recent days: anything in the last 40 days we don't have yet.
+  // Recent days: anything we don't have yet in the last 40 days (or, on a
+  // backfill, since Jan 1 — the current year isn't in the yearly table).
   const known = new Set([...(existing?.streams?.['3e'] || []), ...s['3e']].map((r) => r[0]));
   const want = [];
   const today = etNow();
-  for (let i = 0; i <= 40; i++) {
+  const today0 = etNow();
+  const back = BACKFILL ? Math.ceil((today0 - new Date(today0.getFullYear(), 0, 1)) / 86400000) : 40;
+  for (let i = 0; i <= back; i++) {
     const d = new Date(today); d.setDate(d.getDate() - i);
     const iso_ = iso(d.getFullYear(), d.getMonth() + 1, d.getDate());
     if (!known.has(iso_)) want.push(iso_);
@@ -277,10 +280,11 @@ async function pullQC(existing) {
       const page = await (await browser.newContext({ userAgent: UA, locale: 'fr-CA' })).newPage();
       for (const d of want) {
         try {
-          await page.goto(`${QC_BASE}?date=${d}`, { waitUntil: 'networkidle', timeout: 45000 });
-          const text = await page.evaluate(() => (document.querySelector('#lqZoneOutputOutilsResultats') || document.body).innerText);
           const [y, mo, da] = d.split('-').map(Number);
           const label = `${da} ${FR_MONTHS[mo - 1]} ${y}`;
+          await page.goto(`${QC_BASE}?date=${d}`, { waitUntil: 'domcontentloaded', timeout: 45000 });
+          await page.waitForFunction((l) => document.body.innerText.includes(l), label, { timeout: 15000 }).catch(() => {});
+          const text = await page.evaluate(() => (document.querySelector('#lqZoneOutputOutilsResultats') || document.body).innerText);
           if (!text.includes(label)) continue;            // no drawing that day (or not posted yet)
           const nums = [...text.slice(text.indexOf(label)).matchAll(/^\s*(\d{2,7})\s*$/gm)].map((m) => m[1]);
           const q3 = nums.find((n) => n.length === 3);
