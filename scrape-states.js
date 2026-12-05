@@ -155,7 +155,7 @@ const STATES = {
   CA: { name: 'California', games: { 3: 'Daily 3', 4: 'Daily 4' }, times: { m: 'Midday', e: 'Evening' } },
   LA: { name: 'Louisiana', games: { 3: 'Pick 3', 4: 'Pick 4', 5: 'Pick 5' }, times: { e: 'Evening' } },
   WI: { name: 'Wisconsin', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Midday', e: 'Evening' } },
-  DC: { name: 'Washington DC', games: { 3: 'DC 3', 4: 'DC 4', 5: 'DC 5' }, times: { m: 'Midday', e: 'Evening' } },
+  DC: { name: 'Washington DC', games: { 3: 'DC 3', 4: 'DC 4', 5: 'DC 5' }, times: { m: 'Midday', e: 'Evening', n: 'Night' } },
 };
 
 async function getText(url) {
@@ -519,7 +519,11 @@ async function pullDC(existing) {
           const draw = cells[1] || '';
           const digits = (cells[2] || '').split(' ').filter((x) => /^\d$/.test(x)).slice(0, n);
           if (digits.length !== n || dt[1] < US_SINCE) continue;
-          push(s, `${n}${/mid/i.test(draw) ? 'm' : 'e'}`, [dt[1], digits.join('')]);
+          // Draw column is the time: 1:50pm midday, 7:50pm evening, 11:30pm night.
+          const tm = /(\d{1,2}):(\d{2})\s*([ap])m/i.exec(draw);
+          let hr = tm ? Number(tm[1]) % 12 + (/p/i.test(tm[3]) ? 12 : 0) : 19;
+          const t = hr < 17 ? 'm' : hr < 22 ? 'e' : 'n';
+          push(s, `${n}${t}`, [dt[1], digits.join('')]);
           found++;
         }
         if (!found) break;
