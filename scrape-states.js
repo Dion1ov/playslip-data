@@ -389,19 +389,25 @@ async function pullNJ(existing) {
   const s = {};
   const have = existing?.streams?.['3e']?.length || 0;
   const from = BACKFILL || have < 500 ? Date.UTC(2010, 0, 1) : Date.now() - 45 * 86400000;
+  // The feed only answers about a year and a half per request, so walk it in
+  // one-year windows.
+  const YEAR = 365 * 86400000;
   for (const [n, name] of [[3, 'Pick 3'], [4, 'Pick 4']]) {
-    let url = `https://www.njlottery.com/api/v1/draw-games/draws/page?date-from=${from}&date-to=${Date.now()}&game-names=${encodeURIComponent(name)}&status=CLOSED&size=1000&page=0`;
-    for (let guard = 0; url && guard < 30; guard++) {
-      const j = JSON.parse(await getText(url));
-      for (const dr of j.draws || []) {
-        const reg = (dr.results || []).find((r) => /^regular$/i.test(r.drawType || ''));
-        const digits = String(reg?.primary?.[0] || '');
-        if (!new RegExp(`^\\d{${n}}$`).test(digits)) continue;
-        const d = new Date(dr.drawTime).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
-        const t = /MID/i.test(dr.name) ? 'm' : 'e';
-        (s[`${n}${t}`] = s[`${n}${t}`] || []).push([d, digits]);
+    for (let a = from; a < Date.now(); a += YEAR) {
+      const b = Math.min(a + YEAR, Date.now());
+      let url = `https://www.njlottery.com/api/v1/draw-games/draws/page?date-from=${a}&date-to=${b}&game-names=${encodeURIComponent(name)}&status=CLOSED&size=1000&page=0`;
+      for (let guard = 0; url && guard < 10; guard++) {
+        const j = JSON.parse(await getText(url));
+        for (const dr of j.draws || []) {
+          const reg = (dr.results || []).find((r) => /^regular$/i.test(r.drawType || ''));
+          const digits = String(reg?.primary?.[0] || '');
+          if (!new RegExp(`^\\d{${n}}$`).test(digits)) continue;
+          const d = new Date(dr.drawTime).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+          const t = /MID/i.test(dr.name) ? 'm' : 'e';
+          (s[`${n}${t}`] = s[`${n}${t}`] || []).push([d, digits]);
+        }
+        url = j.nextItems > 0 && j.nextPageUrl ? `https://www.njlottery.com${j.nextPageUrl.replace(/ /g, '%20')}` : null;
       }
-      url = j.nextItems > 0 && j.nextPageUrl ? `https://www.njlottery.com${j.nextPageUrl.replace(/ /g, '%20')}` : null;
     }
   }
   if (!Object.keys(s).length) throw new Error('no rows');
