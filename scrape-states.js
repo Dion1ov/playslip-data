@@ -394,7 +394,7 @@ async function pullNJ(existing) {
     for (let guard = 0; url && guard < 30; guard++) {
       const j = JSON.parse(await getText(url));
       for (const dr of j.draws || []) {
-        const reg = (dr.results || []).find((r) => r.drawType === 'Regular');
+        const reg = (dr.results || []).find((r) => /^regular$/i.test(r.drawType || ''));
         const digits = String(reg?.primary?.[0] || '');
         if (!new RegExp(`^\\d{${n}}$`).test(digits)) continue;
         const d = new Date(dr.drawTime).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
