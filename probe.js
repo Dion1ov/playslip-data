@@ -1,7 +1,7 @@
 const { chromium } = require('playwright');
 const UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
 (async () => {
-  for (const sz of [100, 500]) { const r = await fetch(`https://www.calottery.com/api/DrawGameApi/DrawGamePastDrawResults/9/1/${sz}`,{headers:{'user-agent':UA}}); const j = await r.json(); const pd=j.PreviousDraws||[]; console.log('=====CA size',sz,r.status,pd.length, JSON.stringify(pd[0]).slice(0,700)); console.log('=====CA last', JSON.stringify(pd[pd.length-1]).slice(0,300)); }
+  for (const sz of [50, 20]) { const r = await fetch(`https://www.calottery.com/api/DrawGameApi/DrawGamePastDrawResults/9/1/${sz}`,{headers:{'user-agent':UA}}); const j = (await r.json())||{}; const pd=j.PreviousDraws||[]; console.log('=====CA size',sz,r.status,pd.length, JSON.stringify(pd[0]).slice(0,700)); console.log('=====CA last', JSON.stringify(pd[pd.length-1]).slice(0,300)); }
   const b = await chromium.launch(); const ctx = await b.newContext({userAgent:UA, acceptDownloads:true}); const p = await ctx.newPage();
   const seen=[]; p.on('request', r => { const u=r.url(); if (/masslottery\.com\/api|dclottery\.com|wilottery\.com\/(api|winners)|mdlottery\.com\/(wp-json|api|wp-admin)/.test(u) && !/\.(js|css|svg|png|jpg|woff2?)(\?|$)/.test(u)) seen.push('   REQ '+r.method()+' '+u.slice(0,260)+' '+(r.postData()||'').slice(0,200)); });
   // MA: pick game + search
