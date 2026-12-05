@@ -78,7 +78,9 @@ jobs:
       # Never fails the run: Michigan results above are what matter most.
       - name: Pull Ohio + other states
         continue-on-error: true
-        run: node scrape-states.js
+        run: |
+          command -v pdftotext >/dev/null || sudo apt-get install -y poppler-utils >/dev/null 2>&1 || true
+          node scrape-states.js
         env:
           BACKFILL_STATES: ${{ github.event.inputs.backfill_states == 'true' && '1' || '' }}
 
