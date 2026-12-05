@@ -602,8 +602,42 @@ function writeLatest() {
   console.log(`latest: ${draws.length} drawings since ${since}`);
 }
 
+/**
+ * One file per state in the app's own shape (data/st/NY.json …): the same
+ * streams the Michigan file uses (d3m = 3 digits midday, d4e = 4 digits
+ * evening …), so the app can switch its whole view to that state. Only states
+ * that draw midday and/or evening (the app's two draw slots) are written.
+ */
+function writeStateFiles() {
+  const us = readJson(US_PATH, { states: {} });
+  const dir = path.join(__dirname, 'data', 'st');
+  fs.mkdirSync(dir, { recursive: true });
+  let n = 0;
+  for (const [code, st] of Object.entries(us.states || {})) {
+    const times = Object.keys(st.times || {});
+    if (!times.length || times.some((t) => t !== 'm' && t !== 'e')) continue;
+    const streams = {};
+    let oldest = '', newest = '';
+    for (const [k, rows] of Object.entries(st.streams || {})) {
+      const m = /^([345])([me])$/.exec(k);
+      if (!m || !rows || !rows.length) continue;
+      streams[`d${m[1]}${m[2]}`] = rows;
+      if (!newest || rows[0][0] > newest) newest = rows[0][0];
+      if (m[1] !== '5' && (!oldest || rows.at(-1)[0] < oldest)) oldest = rows.at(-1)[0];
+    }
+    if (!Object.keys(streams).length) continue;
+    fs.writeFileSync(path.join(dir, `${code}.json`), JSON.stringify({
+      generated: new Date().toISOString(), source: `${st.name} Lottery (official results)`,
+      coverage: `${oldest} to ${newest}`, name: st.name, games: st.games, streams, winners: {},
+    }));
+    n++;
+  }
+  console.log(`state files: ${n}`);
+}
+
 (async () => {
   try { await pullOhio(); } catch (err) { console.error('OH: FAILED —', err.message); }
   try { await pullOthers(); } catch (err) { console.error('US: FAILED —', err.message); }
   try { writeLatest(); } catch (err) { console.error('latest: FAILED —', err.message); }
+  try { writeStateFiles(); } catch (err) { console.error('state files: FAILED —', err.message); }
 })();
