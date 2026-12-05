@@ -152,6 +152,10 @@ const STATES = {
   NC: { name: 'North Carolina', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Daytime', e: 'Evening' } },
   VA: { name: 'Virginia', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Day', e: 'Night' } },
   NJ: { name: 'New Jersey', games: { 3: 'Pick-3', 4: 'Pick-4' }, times: { m: 'Midday', e: 'Evening' } },
+  CA: { name: 'California', games: { 3: 'Daily 3', 4: 'Daily 4' }, times: { m: 'Midday', e: 'Evening' } },
+  LA: { name: 'Louisiana', games: { 3: 'Pick 3', 4: 'Pick 4', 5: 'Pick 5' }, times: { e: 'Evening' } },
+  WI: { name: 'Wisconsin', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Midday', e: 'Evening' } },
+  DC: { name: 'Washington DC', games: { 3: 'DC 3', 4: 'DC 4', 5: 'DC 5' }, times: { m: 'Midday', e: 'Evening' } },
 };
 
 async function getText(url) {
@@ -414,11 +418,111 @@ async function pullNJ(existing) {
   return s;
 }
 
+const push = (s, k, row) => { (s[k] = s[k] || []).push(row); };
+
+// California: the past-results feed behind calottery.com (50 drawings a
+// page, newest first). Daily 3 draws twice a day; on a date with two draws
+// the lower draw number is midday.
+async function pullCA(existing) {
+  const s = {};
+  const have = existing?.streams?.['3e']?.length || 0;
+  const maxPages = BACKFILL || have < 500 ? 400 : 3;
+  for (const [n, id] of [[3, 9], [4, 14]]) {
+    const byDate = new Map();
+    for (let page = 1; page <= maxPages; page++) {
+      const j = JSON.parse(await getText(`https://www.calottery.com/api/DrawGameApi/DrawGamePastDrawResults/${id}/${page}/50`) || '{}') || {};
+      const rows = j.PreviousDraws || [];
+      if (!rows.length) break;
+      let old = false;
+      for (const dr of rows) {
+        const d = String(dr.DrawDate || '').slice(0, 10);
+        if (d < US_SINCE) { old = true; continue; }
+        const digits = Object.keys(dr.WinningNumbers || {}).sort((a, b) => a - b).map((k) => dr.WinningNumbers[k].Number).join('');
+        if (!new RegExp(`^\\d{${n}}$`).test(digits)) continue;
+        byDate.set(d, [...(byDate.get(d) || []), [dr.DrawNumber, digits]]);
+      }
+      if (old) break;
+    }
+    for (const [d, list] of byDate) {
+      list.sort((a, b) => a[0] - b[0]);
+      if (list.length >= 2) { push(s, `${n}m`, [d, list[0][1]]); push(s, `${n}e`, [d, list[list.length - 1][1]]); }
+      else push(s, `${n}e`, [d, list[0][1]]);
+    }
+  }
+  return s;
+}
+
+// Louisiana: official "Download All" CSVs, one drawing a day.
+async function pullLA() {
+  const s = {};
+  for (const n of [3, 4, 5]) {
+    const csv = await getText(`https://louisianalottery.com/csv/pick-${n}.csv`);
+    for (const line of csv.split(/\r?\n/).slice(1)) {
+      const c = line.split(',').map((x) => x.replace(/"/g, '').trim());
+      const d = (c[0] || '').slice(0, 10);
+      const digits = c.slice(1, 1 + n);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d < US_SINCE || digits.some((x) => !/^\d$/.test(x))) continue;
+      push(s, `${n}e`, [d, digits.join('')]);
+    }
+  }
+  return s;
+}
+
+// Wisconsin: the "Download List" CSV on wilottery.com (date range).
+//   2026-12-04,Midday,7,5,0   (older rows have no draw name: evening)
+async function pullWI() {
+  const s = {};
+  const end = etNow();
+  const endS = `${String(end.getMonth() + 1).padStart(2, '0')}/${String(end.getDate()).padStart(2, '0')}/${end.getFullYear()}`;
+  for (const n of [3, 4]) {
+    const csv = await getText(`https://wilottery.com/winners/draw-history?csv=1&game=pick-${n}&start=01/01/2010&end=${endS}`);
+    for (const line of csv.split(/\r?\n/)) {
+      const c = line.split(',').map((x) => x.replace(/"/g, '').trim());
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(c[0] || '') || c[0] < US_SINCE) continue;
+      const digits = c.slice(2, 2 + n);
+      if (digits.some((x) => !/^\d$/.test(x))) continue;
+      push(s, `${n}${/mid/i.test(c[1]) ? 'm' : 'e'}`, [c[0], digits.join('')]);
+    }
+  }
+  return s;
+}
+
+// Washington DC: the past draw numbers search on dclottery.com (HTML table,
+// paged). Walked a year at a time.
+async function pullDC(existing) {
+  const s = {};
+  const have = existing?.streams?.['3e']?.length || 0;
+  const nowY = etNow().getFullYear();
+  const firstY = BACKFILL || have < 500 ? 2010 : nowY - (etNow().getMonth() === 0 ? 1 : 0);
+  for (const [n, game] of [[3, 10], [4, 11], [5, 12]]) {
+    for (let y = firstY; y <= nowY; y++) {
+      for (let page = 0; page < 60; page++) {
+        const html = await getText(`https://dclottery.com/winning-numbers/past-draw-numbers?game=${game}&drawing_date=custom_range&date%5Bmin%5D=${y}-01-01&date%5Bmax%5D=${y}-12-31&page=${page}`);
+        let found = 0;
+        for (const tr of html.matchAll(/<tr>([\s\S]*?)<\/tr>/g)) {
+          const dt = /datetime="(\d{4}-\d{2}-\d{2})/.exec(tr[1]);
+          if (!dt) continue;
+          const cells = [...tr[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((m) => m[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim());
+          const draw = cells[1] || '';
+          const digits = (cells[2] || '').split(' ').filter((x) => /^\d$/.test(x)).slice(0, n);
+          if (digits.length !== n || dt[1] < US_SINCE) continue;
+          push(s, `${n}${/mid/i.test(draw) ? 'm' : 'e'}`, [dt[1], digits.join('')]);
+          found++;
+        }
+        if (!found || !/pager__item--next|rel="next"/.test(html)) break;
+      }
+    }
+  }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
     NY: pullNY, TX: pullTX, PA: pullPA, QC: () => pullQC(data.states.QC),
     FL: pullFL, NC: pullNC, VA: pullVA, NJ: () => pullNJ(data.states.NJ),
+    CA: () => pullCA(data.states.CA), LA: pullLA, WI: pullWI, DC: () => pullDC(data.states.DC),
   };
   let added = 0;
   for (const [code, fn] of Object.entries(pulls)) {
@@ -440,7 +544,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
