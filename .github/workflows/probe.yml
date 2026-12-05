@@ -10,4 +10,4 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '20' }
       - run: npm init -y >/dev/null && npm install playwright >/dev/null && npx playwright install --with-deps chromium >/dev/null
-      - run: sudo apt-get install -y poppler-utils >/dev/null 2>&1; node probe.js
+      - run: node probe.js
