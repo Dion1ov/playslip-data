@@ -89,7 +89,7 @@ jobs:
           if [[ -n "$(git status --porcelain data/)" ]]; then
             git config user.name  "playslip-bot"
             git config user.email "actions@github.com"
-            git add data/mi-draws.json data/oh-draws.json data/us-draws.json
+            git add data/mi-draws.json data/oh-draws.json data/us-draws.json data/states-latest.json
             git commit -m "Update draw results ($(date -u +%Y-%m-%d))"
 
             # The scrape takes ~3 minutes. If anything else pushed to main in

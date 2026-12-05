@@ -567,7 +567,43 @@ async function pullOthers() {
   return added;
 }
 
+// A small "last few days, every state" file (Dec 4 2026) so the app's home
+// screen can say "your pet fell in Texas last night" without downloading the
+// whole history. Michigan and Ohio are in it too: an Ohio player wants to
+// know when their pet falls in Michigan.
+const LATEST_PATH = path.join(__dirname, 'data', 'states-latest.json');
+function writeLatest() {
+  const since = (() => { const d = etNow(); d.setDate(d.getDate() - 4); return iso(d.getFullYear(), d.getMonth() + 1, d.getDate()); })();
+  const draws = [];
+  const TIMES = { m: 'Midday', e: 'Evening' };
+  const add = (state, stateName, n, game, time, rows) => {
+    for (const r of rows || []) { if (r[0] < since) break; draws.push([state, n, time, r[0], r[1]]); }
+  };
+  const meta = { MI: { name: 'Michigan', games: { 3: 'Daily 3', 4: 'Daily 4', 5: 'Daily 5' } }, OH: { name: 'Ohio', games: { 3: 'Pick 3', 4: 'Pick 4', 5: 'Pick 5' } } };
+  const mi = readJson(path.join(__dirname, 'data', 'mi-draws.json'), { streams: {} });
+  const oh = readJson(OH_PATH, { streams: {} });
+  for (const [code, d] of [['MI', mi], ['OH', oh]]) {
+    for (const [k, rows] of Object.entries(d.streams || {})) {
+      const m = /^d([345])([me])$/.exec(k);
+      if (m) add(code, meta[code].name, Number(m[1]), meta[code].games[m[1]], TIMES[m[2]], rows);
+    }
+  }
+  const us = readJson(US_PATH, { states: {} });
+  for (const [code, st] of Object.entries(us.states || {})) {
+    meta[code] = { name: st.name, games: st.games, times: st.times };
+    for (const [k, rows] of Object.entries(st.streams || {})) {
+      const m = /^([345])([a-z]+)$/.exec(k);
+      if (m) add(code, st.name, Number(m[1]), st.games[m[1]], st.times[m[2]] || m[2], rows);
+    }
+  }
+  draws.sort((a, b) => (a[3] < b[3] ? 1 : a[3] > b[3] ? -1 : 0));
+  // draws: [state, digits count, draw time, date, digits]; names in meta.
+  fs.writeFileSync(LATEST_PATH, JSON.stringify({ generated: new Date().toISOString(), since, meta, draws }));
+  console.log(`latest: ${draws.length} drawings since ${since}`);
+}
+
 (async () => {
   try { await pullOhio(); } catch (err) { console.error('OH: FAILED —', err.message); }
   try { await pullOthers(); } catch (err) { console.error('US: FAILED —', err.message); }
+  try { writeLatest(); } catch (err) { console.error('latest: FAILED —', err.message); }
 })();
