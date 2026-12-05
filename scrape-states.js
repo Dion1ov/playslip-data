@@ -430,9 +430,16 @@ async function pullCA(existing) {
   for (const [n, id] of [[3, 9], [4, 14]]) {
     const byDate = new Map();
     for (let page = 1; page <= maxPages; page++) {
-      const j = JSON.parse(await getText(`https://www.calottery.com/api/DrawGameApi/DrawGamePastDrawResults/${id}/${page}/50`) || '{}') || {};
-      const rows = j.PreviousDraws || [];
+      let rows = [];
+      for (let attempt = 0; attempt < 4 && !rows.length; attempt++) {
+        if (attempt) await new Promise((r) => setTimeout(r, 2000 * attempt));
+        try {
+          const j = JSON.parse((await getText(`https://www.calottery.com/api/DrawGameApi/DrawGamePastDrawResults/${id}/${page}/50`)) || 'null') || {};
+          rows = j.PreviousDraws || [];
+        } catch { rows = []; }
+      }
       if (!rows.length) break;
+      await new Promise((r) => setTimeout(r, 250));
       let old = false;
       for (const dr of rows) {
         const d = String(dr.DrawDate || '').slice(0, 10);
@@ -443,10 +450,12 @@ async function pullCA(existing) {
       }
       if (old) break;
     }
+    const todayET = new Date().toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
     for (const [d, list] of byDate) {
       list.sort((a, b) => a[0] - b[0]);
-      if (list.length >= 2) { push(s, `${n}m`, [d, list[0][1]]); push(s, `${n}e`, [d, list[list.length - 1][1]]); }
-      else push(s, `${n}e`, [d, list[0][1]]);
+      if (n === 4) { push(s, '4e', [d, list[list.length - 1][1]]); continue; }
+      if (list.length >= 2) { push(s, '3m', [d, list[0][1]]); push(s, '3e', [d, list[list.length - 1][1]]); }
+      else push(s, d >= todayET ? '3m' : '3e', [d, list[0][1]]);   // only one so far today = midday
     }
   }
   return s;
@@ -496,9 +505,13 @@ async function pullDC(existing) {
   const firstY = BACKFILL || have < 500 ? 2010 : nowY - (etNow().getMonth() === 0 ? 1 : 0);
   for (const [n, game] of [[3, 10], [4, 11], [5, 12]]) {
     for (let y = firstY; y <= nowY; y++) {
+      let lastFirst = '';
       for (let page = 0; page < 60; page++) {
         const html = await getText(`https://dclottery.com/winning-numbers/past-draw-numbers?game=${game}&drawing_date=custom_range&date%5Bmin%5D=${y}-01-01&date%5Bmax%5D=${y}-12-31&page=${page}`);
         let found = 0;
+        const first = /datetime="([^"]+)"/.exec(html)?.[1] || '';
+        if (!first || first === lastFirst) break;   // past the last page
+        lastFirst = first;
         for (const tr of html.matchAll(/<tr>([\s\S]*?)<\/tr>/g)) {
           const dt = /datetime="(\d{4}-\d{2}-\d{2})/.exec(tr[1]);
           if (!dt) continue;
@@ -509,7 +522,7 @@ async function pullDC(existing) {
           push(s, `${n}${/mid/i.test(draw) ? 'm' : 'e'}`, [dt[1], digits.join('')]);
           found++;
         }
-        if (!found || !/pager__item--next|rel="next"/.test(html)) break;
+        if (!found) break;
       }
     }
   }
