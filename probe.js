@@ -1,9 +1,0 @@
-const UA='Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36';
-const J = async (u, opt={}) => { const r = await fetch(u,{...opt, headers:{'user-agent':UA,...(opt.headers||{})}}); return [r.status, await r.text()]; };
-(async () => {
-  const [s,t] = await J('https://www.njlottery.com/api/v1/draw-games/draws/page?date-to=1796428800000&date-from=1796083200000&game-names=Pick+3&status=CLOSED&size=2&page=0');
-  const j = JSON.parse(t); console.log('=====NJ keys', Object.keys(j), 'total', j.totalElements||j.totalItems, JSON.stringify(j.draws ? j.draws[0] : j).slice(0,2500));
-  const [s2,t2] = await J('https://www.njlottery.com/api/v1/draw-games/draws/page?date-to=1796428800000&date-from=1262304000000&game-names=Pick+4&status=CLOSED&size=1000&page=0'); const j2=JSON.parse(t2); console.log('=====NJ big', s2, (j2.draws||[]).length, JSON.stringify(Object.fromEntries(Object.entries(j2).filter(([k])=>k!=='draws'&&k!=='pageUrls'))).slice(0,400));
-  for (const [g,n] of [['16','5000'],['17','5'],['18','5'],['19','5'],['15','5'],['14','5']]) { const [ks,kt] = await J('https://www.kylottery.com/webhandlers/WinningNumbers.xhtml',{method:'POST', headers:{'content-type':'application/json'}, body: JSON.stringify({gameNumber:g, infoRequest:n})}); let info=''; try{ const k=JSON.parse(kt); const h=k.DRAW_HISTORY||[]; info = `count=${h.length} first=${h[0]&&new Date(h[0].DRAW_DATE).toISOString()} last=${h.length&&new Date(h[h.length-1].DRAW_DATE).toISOString()} vals=${h[0]&&h[0].DRAW_VALUES.length} time=${h[0]&&h[0].DRAW_TIME} keys=${Object.keys(k)}`; }catch(e){info=kt.slice(0,200)} console.log('=====KY',g,n,ks,info); }
-  for (const id of [1080, 1060, 1090, 1100, 1020, 1010]) { const [vs,vt] = await J(`https://www.valottery.com/api/v1/downloadall?gameId=${id}`); console.log('=====VA',id,vs,vt.split('\n').slice(0,2).join(' / ').slice(0,160)); }
-})();

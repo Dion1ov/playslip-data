@@ -148,6 +148,10 @@ const STATES = {
   TX: { name: 'Texas', games: { 3: 'Pick 3', 4: 'Daily 4' }, times: { mo: 'Morning', d: 'Day', e: 'Evening', n: 'Night' } },
   PA: { name: 'Pennsylvania', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Day', e: 'Evening' } },
   QC: { name: 'Québec', games: { 3: 'Quotidienne 3', 4: 'Quotidienne 4' }, times: { e: 'Evening' } },
+  FL: { name: 'Florida', games: { 3: 'Pick 3', 4: 'Pick 4', 5: 'Pick 5' }, times: { m: 'Midday', e: 'Evening' } },
+  NC: { name: 'North Carolina', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Daytime', e: 'Evening' } },
+  VA: { name: 'Virginia', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Day', e: 'Night' } },
+  NJ: { name: 'New Jersey', games: { 3: 'Pick-3', 4: 'Pick-4' }, times: { m: 'Midday', e: 'Evening' } },
 };
 
 async function getText(url) {
@@ -303,9 +307,113 @@ async function pullQC(existing) {
   return s;
 }
 
+// Florida: official "Winning Number History" PDFs (every drawing back to the
+// 1980s). Rows look like "12/03/26   E   6-   8-   4   FB 2", three columns
+// to a line, so match every occurrence rather than whole lines.
+async function pullFL() {
+  const { execFileSync } = require('child_process');
+  const os = require('os');
+  const s = {};
+  for (const n of [3, 4, 5]) {
+    try {
+      const res = await fetch(`https://files.floridalottery.com/exptkt/p${n}.pdf`, { headers: { 'user-agent': UA } });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const tmp = path.join(os.tmpdir(), `fl-p${n}.pdf`);
+      fs.writeFileSync(tmp, Buffer.from(await res.arrayBuffer()));
+      const text = execFileSync('pdftotext', ['-layout', tmp, '-'], { maxBuffer: 64 * 1024 * 1024 }).toString();
+      const digit = '(\\d)\\s*-\\s*';
+      const re = new RegExp(`(\\d\\d)/(\\d\\d)/(\\d\\d)\\s+([EM])\\s+${digit.repeat(n - 1)}(\\d)`, 'g');
+      for (const m of text.matchAll(re)) {
+        const yy = Number(m[3]);
+        const d = iso(yy >= 80 ? 1900 + yy : 2000 + yy, m[1], m[2]);
+        if (d < US_SINCE) continue;
+        const k = `${n}${m[4] === 'M' ? 'm' : 'e'}`;
+        (s[k] = s[k] || []).push([d, m.slice(5, 5 + n).join('')]);
+      }
+      console.log(`FL p${n}: ${(s[n + 'm'] || []).length + (s[n + 'e'] || []).length} drawings`);
+    } catch (err) {
+      console.error(`FL p${n}: FAILED — ${err.message}`);
+    }
+  }
+  if (!Object.keys(s).length) throw new Error('no Florida files');
+  return s;
+}
+
+// North Carolina: official CSV downloads. "Date","Day/Eve","Ball 1",…
+async function pullNC() {
+  const s = {};
+  for (const n of [3, 4]) {
+    const csv = await getText(`https://nclottery.com/pick${n}-download`);
+    for (const line of csv.split(/\r?\n/)) {
+      const c = line.split(',').map((x) => x.replace(/"/g, '').trim());
+      const dm = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(c[0] || '');
+      if (!dm || !/^[DE]$/.test(c[1] || '')) continue;
+      const digits = c.slice(2, 2 + n);
+      if (digits.some((x) => !/^\d$/.test(x))) continue;
+      const d = iso(dm[3], dm[1], dm[2]);
+      if (d < US_SINCE) continue;
+      const k = `${n}${c[1] === 'D' ? 'm' : 'e'}`;
+      (s[k] = s[k] || []).push([d, digits.join('')]);
+    }
+  }
+  return s;
+}
+
+// Virginia: official "Download All" text files.
+//   12/3/2026; Day: 8,9,9; Fireball: 0; Night: 5,5,7; Fireball: 1
+async function pullVA() {
+  const s = {};
+  for (const [n, id] of [[3, 1050], [4, 1040]]) {
+    const txt = await getText(`https://www.valottery.com/api/v1/downloadall?gameId=${id}`);
+    for (const line of txt.split(/\r?\n/)) {
+      const dm = /^(\d{1,2})\/(\d{1,2})\/(\d{4});/.exec(line);
+      if (!dm) continue;
+      const d = iso(dm[3], dm[1], dm[2]);
+      if (d < US_SINCE) continue;
+      for (const [word, t] of [['Day', 'm'], ['Night', 'e']]) {
+        const m = new RegExp(`${word}:\\s*([\\d,]+)`).exec(line);
+        if (!m) continue;
+        const digits = m[1].split(',').filter(Boolean);
+        if (digits.length !== n) continue;
+        const k = `${n}${t}`;
+        (s[k] = s[k] || []).push([d, digits.join('')]);
+      }
+    }
+  }
+  return s;
+}
+
+// New Jersey: the results search on njlottery.com (its own draws feed).
+// History there goes back about two years; it grows from here.
+async function pullNJ(existing) {
+  const s = {};
+  const have = existing?.streams?.['3e']?.length || 0;
+  const from = BACKFILL || have < 500 ? Date.UTC(2010, 0, 1) : Date.now() - 45 * 86400000;
+  for (const [n, name] of [[3, 'Pick 3'], [4, 'Pick 4']]) {
+    let url = `https://www.njlottery.com/api/v1/draw-games/draws/page?date-from=${from}&date-to=${Date.now()}&game-names=${encodeURIComponent(name)}&status=CLOSED&size=1000&page=0`;
+    for (let guard = 0; url && guard < 30; guard++) {
+      const j = JSON.parse(await getText(url));
+      for (const dr of j.draws || []) {
+        const reg = (dr.results || []).find((r) => r.drawType === 'Regular');
+        const digits = String(reg?.primary?.[0] || '');
+        if (!new RegExp(`^\\d{${n}}$`).test(digits)) continue;
+        const d = new Date(dr.drawTime).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+        const t = /MID/i.test(dr.name) ? 'm' : 'e';
+        (s[`${n}${t}`] = s[`${n}${t}`] || []).push([d, digits]);
+      }
+      url = j.nextItems > 0 && j.nextPageUrl ? `https://www.njlottery.com${j.nextPageUrl.replace(/ /g, '%20')}` : null;
+    }
+  }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
-  const pulls = { NY: pullNY, TX: pullTX, PA: pullPA, QC: () => pullQC(data.states.QC) };
+  const pulls = {
+    NY: pullNY, TX: pullTX, PA: pullPA, QC: () => pullQC(data.states.QC),
+    FL: pullFL, NC: pullNC, VA: pullVA, NJ: () => pullNJ(data.states.NJ),
+  };
   let added = 0;
   for (const [code, fn] of Object.entries(pulls)) {
     try {
@@ -326,7 +434,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec results. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;

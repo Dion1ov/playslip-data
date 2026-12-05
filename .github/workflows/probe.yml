@@ -10,4 +10,9 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: '20' }
       - run: npm init -y >/dev/null && npm install playwright >/dev/null && npx playwright install --with-deps chromium >/dev/null
-      - run: node probe.js
+      - run: |
+          command -v pdftotext >/dev/null || sudo apt-get install -y poppler-utils >/dev/null 2>&1 || true
+          BACKFILL_STATES=1 node scrape-states.js
+      - run: |
+          git config user.name playslip-bot; git config user.email actions@github.com
+          git add data/oh-draws.json data/us-draws.json && git commit -m "[data] states test" && git push
