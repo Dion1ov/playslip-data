@@ -159,6 +159,7 @@ const STATES = {
   MO: { name: 'Missouri', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Midday', e: 'Evening' } },
   MA: { name: 'Massachusetts', games: { 4: 'Numbers Game' }, times: { m: 'Midday', e: 'Evening' } },
   WA: { name: 'Washington', games: { 3: 'Pick 3' }, times: { e: 'Evening' } },
+  CT: { name: 'Connecticut', games: { 3: 'Play3', 4: 'Play4' }, times: { m: 'Day', e: 'Night' } },
   DE: { name: 'Delaware', games: { 3: 'Play 3', 4: 'Play 4' }, times: { m: 'Day', e: 'Night' } },
 };
 
@@ -667,6 +668,32 @@ async function pullWA(existing) {
   return s;
 }
 
+// Connecticut: the results feed behind ctlottery.com's All Winning Numbers
+// page (a year at a time). History there starts around 2022.
+async function pullCT(existing) {
+  const s = {};
+  const have = existing?.streams?.['3e']?.length || 0;
+  const now = etNow();
+  const today = iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const spans = [];
+  if (BACKFILL || have < 500) for (let y = 2019; y <= now.getFullYear(); y++) spans.push([`${y}-01-01`, `${y}-12-31`]);
+  else { const a = new Date(now); a.setDate(a.getDate() - 45); spans.push([iso(a.getFullYear(), a.getMonth() + 1, a.getDate()), today]); }
+  for (const [game, n, t] of [['play3day', 3, 'm'], ['play3night', 3, 'e'], ['play4day', 4, 'm'], ['play4night', 4, 'e']]) {
+    for (const [a, b] of spans) {
+      for (let offset = 0; offset < 5000; offset += 1000) {
+        const j = JSON.parse(await getText(`https://ctlottery.com/api/winning-numbers?game=${game}&from=${a}&to=${b}&limit=1000&offset=${offset}`));
+        for (const dr of j.draws || []) {
+          const digits = (dr.whiteBalls || []).join('');
+          if (new RegExp(`^\\d{${n}}$`).test(digits) && /^\d{4}-\d{2}-\d{2}$/.test(dr.drawDate || '') && dr.drawDate >= US_SINCE) push(s, `${n}${t}`, [dr.drawDate, digits]);
+        }
+        if (!j.draws || j.draws.length < 1000) break;
+      }
+    }
+  }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
@@ -674,7 +701,7 @@ async function pullOthers() {
     FL: pullFL, NC: pullNC, VA: pullVA, NJ: () => pullNJ(data.states.NJ),
     CA: () => pullCA(data.states.CA), LA: pullLA, WI: pullWI, DC: () => pullDC(data.states.DC),
     MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
-    WA: () => pullWA(data.states.WA),
+    WA: () => pullWA(data.states.WA), CT: () => pullCT(data.states.CT),
   };
   let added = 0;
   for (const [code, fn] of Object.entries(pulls)) {
@@ -696,7 +723,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
