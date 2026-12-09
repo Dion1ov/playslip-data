@@ -158,6 +158,7 @@ const STATES = {
   DC: { name: 'Washington DC', games: { 3: 'DC 3', 4: 'DC 4', 5: 'DC 5' }, times: { m: 'Midday', e: 'Evening', n: 'Night' } },
   MO: { name: 'Missouri', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Midday', e: 'Evening' } },
   MA: { name: 'Massachusetts', games: { 4: 'Numbers Game' }, times: { m: 'Midday', e: 'Evening' } },
+  WA: { name: 'Washington', games: { 3: 'Pick 3' }, times: { e: 'Evening' } },
   DE: { name: 'Delaware', games: { 3: 'Play 3', 4: 'Play 4' }, times: { m: 'Day', e: 'Night' } },
 };
 
@@ -640,6 +641,32 @@ async function pullDE(existing) {
   return s;
 }
 
+// Washington: Past Drawings on walottery.com, a whole year per page
+// (unittype=year&unitcount=2016). One drawing a night; each drawing is a
+// small table: a header with the date, then the three balls.
+async function pullWA(existing) {
+  const s = {};
+  const have = existing?.streams?.['3e']?.length || 0;
+  const now = etNow();
+  const years = [];
+  if (BACKFILL || have < 500) for (let y = 2010; y <= now.getFullYear(); y++) years.push(y);
+  else { years.push(now.getFullYear()); if (now.getMonth() === 0) years.push(now.getFullYear() - 1); }
+  const MON = { Jan: 1, Feb: 2, Mar: 3, Apr: 4, May: 5, Jun: 6, Jul: 7, Aug: 8, Sep: 9, Oct: 10, Nov: 11, Dec: 12 };
+  for (const y of years) {
+    const html = await getText(`https://walottery.com/WinningNumbers/PastDrawings.aspx?gamename=pick3&unittype=year&unitcount=${y}`);
+    for (const t of html.matchAll(/<table[^>]*>([\s\S]*?)<\/table>/g)) {
+      const dm = /(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w* (\d{1,2}), (\d{4})/.exec(t[1]);
+      if (!dm) continue;
+      const balls = [...t[1].matchAll(/<li[^>]*>\s*(\d)\s*<\/li>/g)].map((m) => m[1]);
+      if (balls.length !== 3) continue;
+      const d = iso(Number(dm[3]), MON[dm[1]], Number(dm[2]));
+      if (d >= US_SINCE) push(s, '3e', [d, balls.join('')]);
+    }
+  }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
@@ -647,6 +674,7 @@ async function pullOthers() {
     FL: pullFL, NC: pullNC, VA: pullVA, NJ: () => pullNJ(data.states.NJ),
     CA: () => pullCA(data.states.CA), LA: pullLA, WI: pullWI, DC: () => pullDC(data.states.DC),
     MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
+    WA: () => pullWA(data.states.WA),
   };
   let added = 0;
   for (const [code, fn] of Object.entries(pulls)) {
@@ -668,7 +696,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
