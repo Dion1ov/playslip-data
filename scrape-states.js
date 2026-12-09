@@ -156,6 +156,9 @@ const STATES = {
   LA: { name: 'Louisiana', games: { 3: 'Pick 3', 4: 'Pick 4', 5: 'Pick 5' }, times: { e: 'Evening' } },
   WI: { name: 'Wisconsin', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Midday', e: 'Evening' } },
   DC: { name: 'Washington DC', games: { 3: 'DC 3', 4: 'DC 4', 5: 'DC 5' }, times: { m: 'Midday', e: 'Evening', n: 'Night' } },
+  MO: { name: 'Missouri', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Midday', e: 'Evening' } },
+  MA: { name: 'Massachusetts', games: { 4: 'Numbers Game' }, times: { m: 'Midday', e: 'Evening' } },
+  DE: { name: 'Delaware', games: { 3: 'Play 3', 4: 'Play 4' }, times: { m: 'Day', e: 'Night' } },
 };
 
 async function getText(url) {
@@ -534,12 +537,116 @@ async function pullDC(existing) {
   return s;
 }
 
+// Missouri: the "Download Excel Spreadsheet" on molottery.com's past numbers
+// page — every drawing back to 1998, one row each:
+//   07-12-2026 | Evening | 3 -- 5 -- 9 | 7 (Wild Ball)   (day-month-year)
+function xlsxRows(buf) {
+  const { execFileSync } = require('child_process');
+  const os = require('os');
+  const f = path.join(os.tmpdir(), `x${Date.now()}${Math.random().toString(36).slice(2)}.xlsx`);
+  fs.writeFileSync(f, buf);
+  const part = (name) => { try { return execFileSync('unzip', ['-p', f, name], { maxBuffer: 1 << 28 }).toString('utf8'); } catch { return ''; } };
+  const unx = (t) => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  const shared = [...part('xl/sharedStrings.xml').matchAll(/<si>([\s\S]*?)<\/si>/g)]
+    .map((m) => unx([...m[1].matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join('')));
+  const rows = [];
+  for (const r of part('xl/worksheets/sheet1.xml').matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
+    const row = [];
+    for (const c of r[1].matchAll(/<c ([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+      const ref = /r="([A-Z]+)\d+"/.exec(c[1])?.[1] || 'A';
+      const col = [...ref].reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1;
+      const v = /<v>([\s\S]*?)<\/v>/.exec(c[2] || '')?.[1];
+      const inl = /<t[^>]*>([\s\S]*?)<\/t>/.exec(c[2] || '')?.[1];
+      row[col] = /t="s"/.test(c[1]) ? shared[Number(v)] : unx(inl ?? v ?? '');
+    }
+    rows.push(row);
+  }
+  try { fs.unlinkSync(f); } catch {}
+  return rows;
+}
+
+async function pullMO() {
+  const s = {};
+  for (const n of [3, 4]) {
+    const res = await fetch(`https://www.molottery.com/pick${n}/past-winning-numbers.do?order=desc`, { headers: { 'user-agent': UA } });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    for (const r of xlsxRows(Buffer.from(await res.arrayBuffer()))) {
+      const dm = /^(\d{2})-(\d{2})-(\d{4})$/.exec(String(r[0] || '').trim());
+      if (!dm) continue;
+      const d = `${dm[3]}-${dm[2]}-${dm[1]}`;
+      const digits = String(r[2] || '').split('--').map((x) => x.trim());
+      if (digits.length !== n || digits.some((x) => !/^\d$/.test(x)) || d < US_SINCE) continue;
+      push(s, `${n}${/mid/i.test(r[1] || '') ? 'm' : 'e'}`, [d, digits.join('')]);
+    }
+  }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
+// Massachusetts: The Numbers Game results feed behind masslottery.com
+// (a year per request). drawSequence 1 = midday, 0 = evening (before
+// midday drawings began every drawing is 0).
+async function pullMA(existing) {
+  const s = {};
+  const have = existing?.streams?.['4e']?.length || 0;
+  const now = etNow();
+  const today = iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const spans = [];
+  if (BACKFILL || have < 500) {
+    for (let y = 2010; y <= now.getFullYear(); y++) spans.push([`${y}-01-01`, `${y}-12-31`]);
+  } else {
+    const a = new Date(now); a.setDate(a.getDate() - 45);
+    spans.push([iso(a.getFullYear(), a.getMonth() + 1, a.getDate()), today]);
+  }
+  for (const [a, b] of spans) {
+    const j = JSON.parse(await getText(`https://www.masslottery.com/api/v1/draw-results/the_numbers_game?draw_date_min=${a}&draw_date_max=${b}`));
+    for (const dr of j.winningNumbers || []) {
+      const digits = (dr.winningNumbers || []).join('');
+      if (!/^\d{4}$/.test(digits) || !/^\d{4}-\d{2}-\d{2}$/.test(dr.drawDate || '')) continue;
+      push(s, `4${dr.drawSequence === 1 ? 'm' : 'e'}`, [dr.drawDate, digits]);
+    }
+  }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
+// Delaware: the printable month pages on delottery.com (Search Winners).
+// Two columns per day: Day (sun icon) then Night (moon icon); an empty cell
+// means no drawing that time.
+async function pullDE(existing) {
+  const s = {};
+  const have = existing?.streams?.['3e']?.length || 0;
+  const now = etNow();
+  const months = [];
+  const start = BACKFILL || have < 500 ? new Date(2010, 0, 1) : new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  for (let d = new Date(start); d <= now; d.setMonth(d.getMonth() + 1)) months.push([d.getFullYear(), d.getMonth() + 1]);
+  for (const n of [3, 4]) {
+    for (const [y, m] of months) {
+      const html = await getText(`https://www.delottery.com/Winning-Numbers/Search-Winners-Printable/${y}/${m}/Play${n}`);
+      const head = /<thead>([\s\S]*?)<\/thead>/.exec(html)?.[1] || '';
+      const cols = [...head.matchAll(/<th[^>]*>([\s\S]*?)<\/th>/g)].slice(1).map((c) => (/moon/.test(c[1]) ? 'e' : 'm'));
+      for (const tr of html.matchAll(/<tr>([\s\S]*?)<\/tr>/g)) {
+        const cells = [...tr[1].matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g)].map((c) => c[1].replace(/<[^>]+>/g, '').trim());
+        const dm = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(cells[0] || '');
+        if (!dm) continue;
+        const d = iso(Number(dm[3]), Number(dm[1]), Number(dm[2]));
+        cells.slice(1).forEach((v, i) => {
+          if (new RegExp(`^\\d{${n}}$`).test(v) && cols[i] && d >= US_SINCE) push(s, `${n}${cols[i]}`, [d, v]);
+        });
+      }
+    }
+  }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
     NY: pullNY, TX: pullTX, PA: pullPA, QC: () => pullQC(data.states.QC),
     FL: pullFL, NC: pullNC, VA: pullVA, NJ: () => pullNJ(data.states.NJ),
     CA: () => pullCA(data.states.CA), LA: pullLA, WI: pullWI, DC: () => pullDC(data.states.DC),
+    MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
   };
   let added = 0;
   for (const [code, fn] of Object.entries(pulls)) {
@@ -561,7 +668,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
