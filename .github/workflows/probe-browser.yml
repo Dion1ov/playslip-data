@@ -1,0 +1,52 @@
+name: Probe state sources (browser)
+on:
+  workflow_dispatch:
+    inputs:
+      urls:
+        description: 'Space-separated URLs'
+        required: true
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - name: Browse
+        env:
+          URLS: ${{ github.event.inputs.urls }}
+        run: |
+          mkdir out && cd out && npm init -y >/dev/null && npm install playwright >/dev/null 2>&1 && npx playwright install --with-deps chromium >/dev/null 2>&1
+          cat > run.js <<'JS'
+          const { chromium } = require('playwright'); const fs = require('fs');
+          (async () => {
+            const b = await chromium.launch(); let i = 0;
+            for (const u of process.env.URLS.split(/\s+/).filter(Boolean)) {
+              i++; const log = [];
+              const ctx = await b.newContext({ userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131 Safari/537.36' });
+              const p = await ctx.newPage();
+              p.on('response', async (r) => {
+                const rq = r.request(); const t = rq.resourceType();
+                if (!['xhr', 'fetch', 'document'].includes(t)) return;
+                const h = rq.headers(); const keyish = Object.keys(h).filter((k) => /key|auth|token|secret/i.test(k));
+                let body = ''; try { body = (await r.text()).slice(0, 1500); } catch {}
+                log.push({ t, method: rq.method(), url: r.url(), status: r.status(), ct: r.headers()['content-type'], keyHeaders: keyish, post: (rq.postData() || '').slice(0, 300), body });
+              });
+              try { await p.goto(u, { waitUntil: 'networkidle', timeout: 60000 }); } catch (e) { log.push({ error: e.message }); }
+              await p.waitForTimeout(3000);
+              let text = ''; try { text = await p.evaluate(() => document.body.innerText); } catch {}
+              fs.writeFileSync(`${i}.json`, JSON.stringify({ url: u, log, text: text.slice(0, 20000) }, null, 1));
+              console.log(`== ${i} ${u} requests=${log.length}`);
+              await ctx.close();
+            }
+            await b.close();
+          })();
+          JS
+          node run.js || true
+          rm -rf node_modules package*.json
+      - name: Save to probe branch
+        run: |
+          cd out && git init -q && git checkout -q -b probe && git add -A
+          git -c user.name=probe -c user.email=probe@users.noreply.github.com commit -qm probe
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" probe
