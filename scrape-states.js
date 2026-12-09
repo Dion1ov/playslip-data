@@ -605,8 +605,8 @@ function writeLatest() {
 /**
  * One file per state in the app's own shape (data/st/NY.json …): the same
  * streams the Michigan file uses (d3m = 3 digits midday, d4e = 4 digits
- * evening …), so the app can switch its whole view to that state. Only states
- * that draw midday and/or evening (the app's two draw slots) are written.
+ * evening …, plus a = morning and n = night for Texas and DC), so the app can
+ * switch its whole view to that state.
  */
 function writeStateFiles() {
   const us = readJson(US_PATH, { states: {} });
@@ -614,14 +614,16 @@ function writeStateFiles() {
   fs.mkdirSync(dir, { recursive: true });
   let n = 0;
   for (const [code, st] of Object.entries(us.states || {})) {
+    // The app's draw slots: a = morning, m = midday (Texas "Day"), e = evening, n = night.
+    const SLOT = { mo: 'a', d: 'm', m: 'm', e: 'e', n: 'n' };
     const times = Object.keys(st.times || {});
-    if (!times.length || times.some((t) => t !== 'm' && t !== 'e')) continue;
+    if (!times.length || times.some((t) => !SLOT[t])) continue;
     const streams = {};
     let oldest = '', newest = '';
     for (const [k, rows] of Object.entries(st.streams || {})) {
-      const m = /^([345])([me])$/.exec(k);
+      const m = /^([345])(mo|d|m|e|n)$/.exec(k);
       if (!m || !rows || !rows.length) continue;
-      streams[`d${m[1]}${m[2]}`] = rows;
+      streams[`d${m[1]}${SLOT[m[2]]}`] = rows;
       if (!newest || rows[0][0] > newest) newest = rows[0][0];
       if (m[1] !== '5' && (!oldest || rows.at(-1)[0] < oldest)) oldest = rows.at(-1)[0];
     }
