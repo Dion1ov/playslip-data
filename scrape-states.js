@@ -794,6 +794,7 @@ async function pullIA(existing) {
   const s = {};
   const PAGES = [['Pick3MWin', 3, 'm'], ['Pick3Win', 3, 'e'], ['Pick4MWin', 4, 'm'], ['Pick4Win', 4, 'e']];
   const STEPS = BACKFILL ? 120 : 45;
+  const deadline = Date.now() + 6 * 60 * 1000;   // never hold up the rest of the run
   const now = etNow();
   const us = (d) => `${d.getMonth() + 1}/${d.getDate()}/${d.getFullYear()}`;
   const { chromium } = require('playwright');
@@ -801,9 +802,10 @@ async function pullIA(existing) {
   try {
     const page = await (await browser.newContext({ userAgent: UA })).newPage();
     const search = async (name, n, date) => {
-      await page.goto(`https://www.ialottery.com/Pages/Games-Online/${name}.aspx`, { waitUntil: 'domcontentloaded', timeout: 60000 });
-      await page.fill('[name="ctl00$ContentPlaceHolder1$txtStartDate"]', us(date));
-      await Promise.all([page.waitForNavigation({ timeout: 60000 }).catch(() => {}), page.click('[name="ctl00$ContentPlaceHolder1$btnSubmit"]', { force: true })]);
+      if (Date.now() > deadline) return [];
+      await page.goto(`https://www.ialottery.com/Pages/Games-Online/${name}.aspx`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await page.fill('[name="ctl00$ContentPlaceHolder1$txtStartDate"]', us(date), { timeout: 15000 });
+      await Promise.all([page.waitForNavigation({ timeout: 30000 }).catch(() => {}), page.click('[name="ctl00$ContentPlaceHolder1$btnSubmit"]', { force: true, timeout: 15000 })]);
       const text = await page.evaluate(() => document.body.innerText);
       const re = new RegExp(`(\\d{1,2})/(\\d{1,2})/(\\d{4})\\s+(\\d(?:\\s*-\\s*\\d){${n - 1}})(?!\\s*-)`, 'g');
       return [...text.matchAll(re)].map((m) => [iso(Number(m[3]), Number(m[1]), Number(m[2])), m[4].replace(/\D/g, '')]);
@@ -811,12 +813,13 @@ async function pullIA(existing) {
     for (const [name, n, t] of PAGES) {
       const key = `${n}${t}`;
       const add = (rows) => { for (const r of rows) if (r[0] >= US_SINCE) push(s, key, r); };
-      add(await search(name, n, now));
+      try { add(await search(name, n, now)); } catch { continue; }
       const known = (existing?.streams?.[key] || []).map((r) => r[0]).concat((s[key] || []).map((r) => r[0]));
       let oldest = known.length ? known.reduce((a, b) => (a < b ? a : b)) : null;
       for (let i = 0; i < STEPS && oldest && oldest > US_SINCE; i++) {
         const d = new Date(`${oldest}T12:00:00`); d.setDate(d.getDate() - 1);
-        const rows = await search(name, n, d);
+        let rows = [];
+        try { rows = await search(name, n, d); } catch { break; }
         if (!rows.length) break;
         add(rows);
         const o = rows.map((r) => r[0]).reduce((a, b) => (a < b ? a : b));
@@ -864,7 +867,12 @@ async function pullOthers() {
   let added = 0;
   for (const [code, fn] of Object.entries(pulls)) {
     try {
-      const got = await fn();
+      // A slow or stuck state site can't hold up every other state (or the
+      // Michigan update queued behind this run).
+      const limit = (BACKFILL ? 40 : 10) * 60 * 1000;
+      let timer;
+      const got = await Promise.race([fn(), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`timed out after ${limit / 60000} min`)), limit); })]);
+      clearTimeout(timer);
       const st = data.states[code] || { ...STATES[code], streams: {} };
       Object.assign(st, STATES[code]);
       for (const [k, rows] of Object.entries(got)) {
@@ -881,7 +889,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, Oklahoma Lottery results, Maine Lottery (Tri-State) results, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery past winning numbers, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, Oklahoma Lottery results, Maine Lottery (Tri-State) results, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
@@ -962,4 +970,5 @@ function writeStateFiles() {
   try { await pullOthers(); } catch (err) { console.error('US: FAILED —', err.message); }
   try { writeLatest(); } catch (err) { console.error('latest: FAILED —', err.message); }
   try { writeStateFiles(); } catch (err) { console.error('state files: FAILED —', err.message); }
+  process.exit(0);   // a timed-out state's browser may still be open; don't wait on it
 })();
