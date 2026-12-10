@@ -167,6 +167,7 @@ const STATES = {
   OK: { name: 'Oklahoma', games: { 3: 'Pick 3' }, times: { e: 'Evening' } },
   TS: { name: 'Tri-State (ME · NH · VT)', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Day', e: 'Evening' } },
   CO: { name: 'Colorado', games: { 3: 'Pick 3' }, times: { m: 'Midday', e: 'Evening' } },
+  MN: { name: 'Minnesota', games: { 3: 'Pick 3' }, times: { e: 'Evening' } },
   DE: { name: 'Delaware', games: { 3: 'Play 3', 4: 'Play 4' }, times: { m: 'Day', e: 'Night' } },
 };
 
@@ -874,6 +875,28 @@ async function pullCO(existing) {
   return s;
 }
 
+// Minnesota: the Winning Numbers page on mnlottery.com takes a date range and
+// a game (12 drawings shown at a time), so it's read in 10-day windows. The
+// site keeps results from early 2026 on.
+async function pullMN(existing) {
+  const s = {};
+  const have = existing?.streams?.['3e']?.length || 0;
+  const now = etNow();
+  const start = BACKFILL || have < 200 ? new Date(2025, 0, 1) : new Date(now.getFullYear(), now.getMonth(), now.getDate() - 20);
+  for (let a = new Date(start); a <= now; a.setDate(a.getDate() + 10)) {
+    const b = new Date(a); b.setDate(b.getDate() + 9);
+    const f = (d) => iso(d.getFullYear(), d.getMonth() + 1, d.getDate());
+    const html = await getText(`https://www.mnlottery.com/winning-numbers/?start=${f(a)}&end=${f(b)}&games=pick-3`);
+    for (const m of html.matchAll(/<article class="c-game c-game--pick-3"([\s\S]*?)<\/article>/g)) {
+      const digits = [...m[1].matchAll(/<span class="game-number">\s*<span>(\d)<\/span>/g)].map((x) => x[1]).join('');
+      const d = /datetime="(\d{4}-\d{2}-\d{2})/.exec(m[1])?.[1];
+      if (d && digits.length === 3 && d >= US_SINCE) push(s, '3e', [d, digits]);
+    }
+  }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
@@ -883,7 +906,7 @@ async function pullOthers() {
     MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
     WA: () => pullWA(data.states.WA), CT: () => pullCT(data.states.CT),
     KS: () => pullKS(data.states.KS), WV: () => pullWV(data.states.WV), OK: () => pullOK(data.states.OK), TS: pullTS,
-    CO: () => pullCO(data.states.CO),
+    CO: () => pullCO(data.states.CO), MN: () => pullMN(data.states.MN),
     SC: () => pullSC(data.states.SC), IA: () => pullIA(data.states.IA),
   };
   let added = 0;
@@ -911,7 +934,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery past winning numbers, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, Oklahoma Lottery results, Maine Lottery (Tri-State) results, Colorado Lottery winning history, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery past winning numbers, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, Oklahoma Lottery results, Maine Lottery (Tri-State) results, Colorado Lottery winning history, Minnesota Lottery winning numbers, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
