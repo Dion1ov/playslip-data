@@ -1,0 +1,20 @@
+name: Probe state search forms
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20' }
+      - name: Run
+        run: |
+          mkdir out && npm init -y >/dev/null && npm install playwright >/dev/null 2>&1 && npx playwright install --with-deps chromium >/dev/null 2>&1
+          node probe/forms.js || true
+      - name: Save to probe branch
+        run: |
+          cd out && git init -q && git checkout -q -b probe && git add -A
+          git -c user.name=probe -c user.email=probe@users.noreply.github.com commit -qm probe
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" probe
