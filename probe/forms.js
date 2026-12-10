@@ -16,8 +16,10 @@ async function controls(p) {
   await run('IN', async (p) => {
     await p.goto('https://hoosierlottery.com/games/draw/past-game-results/', { waitUntil: 'domcontentloaded', timeout: 60000 });
     await p.selectOption('#SelectedGame', '13');
-    await p.fill('#StartDrawingDate', '2025-07-01T00:00');
-    await p.fill('#EndDrawingDate', '2025-08-15T23:59');
+    await p.evaluate(() => {
+      const set = (id, v) => { const el = document.getElementById(id); if (el._flatpickr) el._flatpickr.setDate(v, true); else el.value = v; };
+      set('StartDrawingDate', '2025-07-01 00:00'); set('EndDrawingDate', '2025-08-15 23:59');
+    });
     await Promise.all([p.waitForNavigation({ timeout: 60000 }).catch(() => {}), p.click('#form-pastgameresults button[type=submit], #form-pastgameresults input[type=submit]', { force: true })]);
     await p.waitForTimeout(3000);
     return { url: p.url(), text: (await p.evaluate(() => document.body.innerText)).slice(0, 20000), html: (await p.content()).slice(0, 4000) };
