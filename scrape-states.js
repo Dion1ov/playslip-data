@@ -168,6 +168,7 @@ const STATES = {
   TS: { name: 'Tri-State (ME · NH · VT)', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Day', e: 'Evening' } },
   CO: { name: 'Colorado', games: { 3: 'Pick 3' }, times: { m: 'Midday', e: 'Evening' } },
   MN: { name: 'Minnesota', games: { 3: 'Pick 3' }, times: { e: 'Evening' } },
+  IN: { name: 'Indiana', games: { 3: 'Daily 3', 4: 'Daily 4' }, times: { m: 'Midday', e: 'Evening' } },
   DE: { name: 'Delaware', games: { 3: 'Play 3', 4: 'Play 4' }, times: { m: 'Day', e: 'Night' } },
 };
 
@@ -897,6 +898,47 @@ async function pullMN(existing) {
   return s;
 }
 
+// Indiana: the Past Game Results form on hoosierlottery.com (up to 180 days
+// per search, back about 18 months), one search per game and window. Rows
+// read "8/15/25  9 - 5 - 8  3" (the last number is the Superball, left out).
+async function pullIN(existing) {
+  const s = {};
+  const have = existing?.streams?.['3e']?.length || 0;
+  const now = etNow();
+  const back = BACKFILL || have < 300 ? 540 : 20;
+  const f = (d) => `${iso(d.getFullYear(), d.getMonth() + 1, d.getDate())}T00:00`;
+  const windows = [];
+  for (let a = back; a > 0; a -= 175) {
+    const from = new Date(now); from.setDate(from.getDate() - a);
+    const to = new Date(now); to.setDate(to.getDate() - Math.max(0, a - 175));
+    windows.push([f(from), `${f(to).slice(0, 10)}T23:59`]);
+  }
+  const { chromium } = require('playwright');
+  const browser = await chromium.launch();
+  try {
+    const page = await (await browser.newContext({ userAgent: UA })).newPage();
+    for (const [id, n, t] of [['13', 3, 'm'], ['3', 3, 'e'], ['14', 4, 'm'], ['4', 4, 'e']]) {
+      for (const [from, to] of windows) {
+        await page.goto('https://hoosierlottery.com/games/draw/past-game-results/', { waitUntil: 'domcontentloaded', timeout: 45000 });
+        await page.selectOption('#SelectedGame', id);
+        await Promise.all([page.waitForNavigation({ timeout: 45000 }).catch(() => {}), page.evaluate(([a, b]) => {
+          document.getElementById('StartDrawingDate').value = a;
+          document.getElementById('EndDrawingDate').value = b;
+          document.getElementById('form-pastgameresults').submit();
+        }, [from, to])]);
+        const text = await page.evaluate(() => document.body.innerText);
+        const re = new RegExp(`(\\d{1,2})/(\\d{1,2})/(\\d{2})\\s+(\\d(?:\\s*-\\s*\\d){${n - 1}})(?!\\s*-)`, 'g');
+        for (const m of text.matchAll(re)) {
+          const d = iso(2000 + Number(m[3]), Number(m[1]), Number(m[2]));
+          if (d >= US_SINCE) push(s, `${n}${t}`, [d, m[4].replace(/\D/g, '')]);
+        }
+      }
+    }
+  } finally { await browser.close(); }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
@@ -906,7 +948,7 @@ async function pullOthers() {
     MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
     WA: () => pullWA(data.states.WA), CT: () => pullCT(data.states.CT),
     KS: () => pullKS(data.states.KS), WV: () => pullWV(data.states.WV), OK: () => pullOK(data.states.OK), TS: pullTS,
-    CO: () => pullCO(data.states.CO), MN: () => pullMN(data.states.MN),
+    CO: () => pullCO(data.states.CO), MN: () => pullMN(data.states.MN), IN: () => pullIN(data.states.IN),
     SC: () => pullSC(data.states.SC), IA: () => pullIA(data.states.IA),
   };
   let added = 0;
@@ -934,7 +976,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery past winning numbers, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, Oklahoma Lottery results, Maine Lottery (Tri-State) results, Colorado Lottery winning history, Minnesota Lottery winning numbers, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery past winning numbers, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, Oklahoma Lottery results, Maine Lottery (Tri-State) results, Colorado Lottery winning history, Minnesota Lottery winning numbers, Hoosier Lottery past game results, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
