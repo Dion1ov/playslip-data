@@ -169,6 +169,7 @@ const STATES = {
   CO: { name: 'Colorado', games: { 3: 'Pick 3' }, times: { m: 'Midday', e: 'Evening' } },
   MN: { name: 'Minnesota', games: { 3: 'Pick 3' }, times: { e: 'Evening' } },
   IN: { name: 'Indiana', games: { 3: 'Daily 3', 4: 'Daily 4' }, times: { m: 'Midday', e: 'Evening' } },
+  AZ: { name: 'Arizona', games: { 3: 'Pick 3' }, times: { m: 'Midday', e: 'Evening' } },
   DE: { name: 'Delaware', games: { 3: 'Play 3', 4: 'Play 4' }, times: { m: 'Day', e: 'Night' } },
 };
 
@@ -939,6 +940,27 @@ async function pullIN(existing) {
   return s;
 }
 
+// Arizona: the Arizona Lottery's "Past 180 Days" Pick 3 PDF, turned to text
+// with pdftotext. Rows read "6/14/2026  SUN  MID  12/11/2026  2-3-0 …".
+// History grows from there.
+async function pullAZ() {
+  const s = {};
+  const { execFileSync } = require('child_process');
+  const os = require('os');
+  const res = await fetch('https://files.arizonalottery.com/past-180-days/Past180Days_Pick_3_One_Play.pdf', { headers: { 'user-agent': UA } });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const f = path.join(os.tmpdir(), `az${Date.now()}.pdf`);
+  fs.writeFileSync(f, Buffer.from(await res.arrayBuffer()));
+  const text = execFileSync('pdftotext', ['-layout', f, '-'], { maxBuffer: 1 << 26 }).toString('utf8');
+  try { fs.unlinkSync(f); } catch {}
+  for (const m of text.matchAll(/(\d{1,2})\/(\d{1,2})\/(\d{4})\s+[A-Z]{3}\s+(MID|EVE)\s+\S+\s+(\d)-(\d)-(\d)\b/g)) {
+    const d = iso(Number(m[3]), Number(m[1]), Number(m[2]));
+    if (d >= US_SINCE) push(s, `3${m[4] === 'MID' ? 'm' : 'e'}`, [d, m[5] + m[6] + m[7]]);
+  }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
@@ -948,7 +970,7 @@ async function pullOthers() {
     MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
     WA: () => pullWA(data.states.WA), CT: () => pullCT(data.states.CT),
     KS: () => pullKS(data.states.KS), WV: () => pullWV(data.states.WV), OK: () => pullOK(data.states.OK), TS: pullTS,
-    CO: () => pullCO(data.states.CO), MN: () => pullMN(data.states.MN), IN: () => pullIN(data.states.IN),
+    CO: () => pullCO(data.states.CO), MN: () => pullMN(data.states.MN), IN: () => pullIN(data.states.IN), AZ: pullAZ,
     SC: () => pullSC(data.states.SC), IA: () => pullIA(data.states.IA),
   };
   let added = 0;
@@ -976,7 +998,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery past winning numbers, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, Oklahoma Lottery results, Maine Lottery (Tri-State) results, Colorado Lottery winning history, Minnesota Lottery winning numbers, Hoosier Lottery past game results, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery past winning numbers, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, Oklahoma Lottery results, Maine Lottery (Tri-State) results, Colorado Lottery winning history, Minnesota Lottery winning numbers, Hoosier Lottery past game results, Arizona Lottery past 180 days, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
