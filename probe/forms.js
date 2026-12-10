@@ -13,25 +13,14 @@ async function controls(p) {
     try { const r = await fn(p); out(name, { ...r, net }); console.log('ok', name); } catch (e) { out(name, { error: e.message, net, text: await p.evaluate(() => document.body.innerText).catch(() => '') }); console.log('fail', name, e.message); }
     await ctx.close();
   };
-  await run('SC', async (p) => {
-    await p.goto('https://www.sceducationlottery.com/Games/Pick3', { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await p.evaluate(() => { const c = document.getElementById('collapseDatesP3'); if (c) c.classList.add('in', 'show'); document.getElementById('p3InitDate').value = '2015-01-01'; document.getElementById('p3EndDate').value = '2015-03-31'; });
-    await Promise.all([p.waitForNavigation({ timeout: 60000 }).catch(() => {}), p.click('#p3DatesButton', { force: true })]);
-    await p.waitForTimeout(4000);
-    return { url: p.url(), text: (await p.evaluate(() => document.body.innerText)).slice(0, 30000) };
-  });
-  await run('IA', async (p) => {
-    await p.goto('https://www.ialottery.com/Pages/Games-Online/Pick3MWin.aspx', { waitUntil: 'domcontentloaded', timeout: 60000 });
-    const c = await controls(p);
-    await p.fill('#ctl00_ContentPlaceHolder1_txtStartDate, [name="ctl00$ContentPlaceHolder1$txtStartDate"]', '01/01/2015');
-    await Promise.all([p.waitForNavigation({ timeout: 60000 }).catch(() => {}), p.click('[name="ctl00$ContentPlaceHolder1$btnSubmit"]', { force: true })]);
-    await p.waitForTimeout(4000);
-    return { controls: c, url: p.url(), text: (await p.evaluate(() => document.body.innerText)).slice(0, 30000) };
-  });
-  await run('MD', async (p) => {
-    await p.goto('https://www.mdlottery.com/player-tools/winning-numbers/', { waitUntil: 'networkidle', timeout: 60000 }).catch(() => {});
+  await run('IN', async (p) => {
+    await p.goto('https://hoosierlottery.com/games/draw/past-game-results/', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await p.selectOption('#SelectedGame', '13');
+    await p.fill('#StartDrawingDate', '2025-07-01T00:00');
+    await p.fill('#EndDrawingDate', '2025-08-15T23:59');
+    await Promise.all([p.waitForNavigation({ timeout: 60000 }).catch(() => {}), p.click('#form-pastgameresults button[type=submit], #form-pastgameresults input[type=submit]', { force: true })]);
     await p.waitForTimeout(3000);
-    return { controls: await controls(p), text: (await p.evaluate(() => document.body.innerText)).slice(0, 15000) };
+    return { url: p.url(), text: (await p.evaluate(() => document.body.innerText)).slice(0, 20000), html: (await p.content()).slice(0, 4000) };
   });
   await b.close();
 })();
