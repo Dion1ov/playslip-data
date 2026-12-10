@@ -162,6 +162,7 @@ const STATES = {
   CT: { name: 'Connecticut', games: { 3: 'Play3', 4: 'Play4' }, times: { m: 'Day', e: 'Night' } },
   KS: { name: 'Kansas', games: { 3: 'Pick 3' }, times: { m: 'Midday', e: 'Evening' } },
   WV: { name: 'West Virginia', games: { 3: 'Daily 3', 4: 'Daily 4' }, times: { e: 'Evening' } },
+  SC: { name: 'South Carolina', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Midday', e: 'Evening' } },
   DE: { name: 'Delaware', games: { 3: 'Play 3', 4: 'Play 4' }, times: { m: 'Day', e: 'Night' } },
 };
 
@@ -734,6 +735,44 @@ const pullWV = (ex) => pullGateway('gateway.loyalty.wvlottery.com', [
   { id: 14, n: 4, stream: '4e', status: 'PAYABLE' },
 ], ex);
 
+// South Carolina: the Advanced Search Dates form on each game's page at
+// sceducationlottery.com, filled in a year at a time the way a visitor does.
+// Rows read "3/27/2015 - Midday   5 - 9 - 9".
+async function pullSC(existing) {
+  const s = {};
+  const have = existing?.streams?.['3e']?.length || 0;
+  const now = etNow();
+  const today = iso(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  const spans = [];
+  if (BACKFILL || have < 500) for (let y = 2010; y <= now.getFullYear(); y++) spans.push([`${y}-01-01`, `${y}-12-31` < today ? `${y}-12-31` : today]);
+  else { const a = new Date(now); a.setDate(a.getDate() - 40); spans.push([iso(a.getFullYear(), a.getMonth() + 1, a.getDate()), today]); }
+  const { chromium } = require('playwright');
+  const browser = await chromium.launch();
+  try {
+    const page = await (await browser.newContext({ userAgent: UA })).newPage();
+    for (const n of [3, 4]) {
+      for (const [a, b] of spans) {
+        await page.goto(`https://www.sceducationlottery.com/Games/Pick${n}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+        await page.evaluate(([n, a, b]) => {
+          const c = document.getElementById(`collapseDatesP${n}`); if (c) c.classList.add('in', 'show');
+          document.getElementById(`p${n}InitDate`).value = a; document.getElementById(`p${n}EndDate`).value = b;
+        }, [n, a, b]);
+        await Promise.all([page.waitForNavigation({ timeout: 60000 }).catch(() => {}), page.click(`#p${n}DatesButton`, { force: true })]);
+        await page.waitForTimeout(1500);
+        const text = await page.evaluate(() => document.body.innerText);
+        const re = new RegExp(`(\\d{1,2})/(\\d{1,2})/(\\d{4}) - (Midday|Evening)\\s+(\\d(?:\\s*-\\s*\\d){${n - 1}})`, 'g');
+        for (const m of text.matchAll(re)) {
+          const d = iso(Number(m[3]), Number(m[1]), Number(m[2]));
+          const digits = m[5].replace(/\D/g, '');
+          if (d >= US_SINCE) push(s, `${n}${m[4] === 'Midday' ? 'm' : 'e'}`, [d, digits]);
+        }
+      }
+    }
+  } finally { await browser.close(); }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
@@ -743,6 +782,7 @@ async function pullOthers() {
     MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
     WA: () => pullWA(data.states.WA), CT: () => pullCT(data.states.CT),
     KS: () => pullKS(data.states.KS), WV: () => pullWV(data.states.WV),
+    SC: () => pullSC(data.states.SC),
   };
   let added = 0;
   for (const [code, fn] of Object.entries(pulls)) {
@@ -764,7 +804,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, SC Education Lottery searches. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
