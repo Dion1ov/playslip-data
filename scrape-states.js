@@ -146,7 +146,7 @@ async function pullOhio() {
 const STATES = {
   NY: { name: 'New York', games: { 3: 'Numbers', 4: 'Win 4' }, times: { m: 'Midday', e: 'Evening' } },
   TX: { name: 'Texas', games: { 3: 'Pick 3', 4: 'Daily 4' }, times: { mo: 'Morning', d: 'Day', e: 'Evening', n: 'Night' } },
-  PA: { name: 'Pennsylvania', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Day', e: 'Evening' } },
+  PA: { name: 'Pennsylvania', games: { 3: 'Pick 3', 4: 'Pick 4', 5: 'Pick 5' }, times: { m: 'Day', e: 'Evening' } },
   QC: { name: 'Québec', games: { 3: 'Quotidienne 3', 4: 'Quotidienne 4' }, times: { e: 'Evening' } },
   FL: { name: 'Florida', games: { 3: 'Pick 3', 4: 'Pick 4', 5: 'Pick 5' }, times: { m: 'Midday', e: 'Evening' } },
   NC: { name: 'North Carolina', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Daytime', e: 'Evening' } },
@@ -220,22 +220,29 @@ async function pullTX() {
   return s;
 }
 
-async function pullPA() {
-  // The feed returns the latest drawing of every PA daily game; we keep the
-  // Pick 3 / Pick 4 day + evening rows. History grows from here forward.
-  const json = JSON.parse(await getText('https://www.palottery.pa.gov/Custom/feeds/DrawingsData.aspx?game=pick%204'));
-  const s = { '3m': [], '3e': [], '4m': [], '4e': [] };
-  for (const r of Array.isArray(json) ? json : []) {
-    const name = String(r.DrawingName || '').toUpperCase();
-    const g = /PICK\s*([34])\b/.exec(name);
-    const t = /\(DAY\)/.test(name) ? 'm' : /\(EVENING\)/.test(name) ? 'e' : null;
-    const dm = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(String(r.DrawingDateAsString || ''));
-    if (!g || !t || !dm) continue;
-    const n = Number(g[1]);
-    const digits = (r.DrawingNumbersAsList || []).slice(0, n).join('');   // skip the Wild Ball
-    if (!new RegExp(`^\\d{${n}}$`).test(digits)) continue;
-    s[g[1] + t].push([iso(dm[3], dm[1], dm[2]), digits]);
+async function pullPA(existing) {
+  // Pennsylvania Lottery's printable Past Winning Numbers pages: one game and
+  // drawing per id, a whole year per page (id 1/2 PICK 3 Day/Evening, 3/4
+  // PICK 4, 5/6 PICK 5). Rows read "12/31/2025 2 2 1 Wild Ball: 2"; the Wild
+  // Ball is left out.
+  const s = {};
+  const have = existing?.streams?.['3e']?.length || 0;
+  const now = etNow();
+  const years = [];
+  if (BACKFILL || have < 500) for (let y = 2010; y <= now.getFullYear(); y++) years.push(y);
+  else { years.push(now.getFullYear()); if (now.getMonth() === 0) years.push(now.getFullYear() - 1); }
+  for (const [id, n, t] of [[1, 3, 'm'], [2, 3, 'e'], [3, 4, 'm'], [4, 4, 'e'], [5, 5, 'm'], [6, 5, 'e']]) {
+    for (const y of years) {
+      const html = await getText(`https://www.palottery.pa.gov/Games/Print-Past-Winning-Numbers.aspx?id=${id}&year=${y}&print=1`);
+      const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ');
+      const re = new RegExp(`(\\d{1,2})/(\\d{1,2})/(\\d{4})\\s+((?:\\d\\s+){${n - 1}}\\d)(?!\\s+\\d\\b)`, 'g');
+      for (const m of text.matchAll(re)) {
+        const d = iso(Number(m[3]), Number(m[1]), Number(m[2]));
+        if (d >= US_SINCE) push(s, `${n}${t}`, [d, m[4].replace(/\D/g, '')]);
+      }
+    }
   }
+  if (!Object.keys(s).length) throw new Error('no rows');
   return s;
 }
 
@@ -820,7 +827,7 @@ async function pullIA(existing) {
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
-    NY: pullNY, TX: pullTX, PA: pullPA, QC: () => pullQC(data.states.QC),
+    NY: pullNY, TX: pullTX, PA: () => pullPA(data.states.PA), QC: () => pullQC(data.states.QC),
     FL: pullFL, NC: pullNC, VA: pullVA, NJ: () => pullNJ(data.states.NJ),
     CA: () => pullCA(data.states.CA), LA: pullLA, WI: pullWI, DC: () => pullDC(data.states.DC),
     MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
