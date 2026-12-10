@@ -160,6 +160,8 @@ const STATES = {
   MA: { name: 'Massachusetts', games: { 4: 'Numbers Game' }, times: { m: 'Midday', e: 'Evening' } },
   WA: { name: 'Washington', games: { 3: 'Pick 3' }, times: { e: 'Evening' } },
   CT: { name: 'Connecticut', games: { 3: 'Play3', 4: 'Play4' }, times: { m: 'Day', e: 'Night' } },
+  KS: { name: 'Kansas', games: { 3: 'Pick 3' }, times: { m: 'Midday', e: 'Evening' } },
+  WV: { name: 'West Virginia', games: { 3: 'Daily 3', 4: 'Daily 4' }, times: { e: 'Evening' } },
   DE: { name: 'Delaware', games: { 3: 'Play 3', 4: 'Play 4' }, times: { m: 'Day', e: 'Night' } },
 };
 
@@ -694,6 +696,44 @@ async function pullCT(existing) {
   return s;
 }
 
+// Kansas and West Virginia: the public results feed behind each lottery's own
+// site (Pick 3 / Daily 3 / Daily 4 pages). Pages of up to 500 drawings,
+// newest first. Its drawingDate is the UTC date, so a 9:10 pm Central
+// drawing would land on the next day; the date is taken from the drawing's
+// time in Eastern instead. History there starts in fall 2023.
+function etDate(isoTime) {
+  return new Date(isoTime).toLocaleDateString('en-CA', { timeZone: 'America/New_York' });
+}
+async function pullGateway(host, games, existing) {
+  const s = {};
+  const have = existing?.streams?.[games[0].stream]?.length || 0;
+  const full = BACKFILL || have < 300;
+  for (const g of games) {
+    for (let page = 0; page < 40; page++) {
+      const size = full ? 500 : 60;
+      const j = JSON.parse(await getText(`https://${host}/services/jackpot/api/v1/jackpot-results?gameId=${g.id}&jackpotStatus=${g.status}&page=${page}&size=${size}&sort=externalId,drawDate,desc${g.extra || ''}`));
+      for (const dr of j.content || []) {
+        const digits = (dr.resultData || []).filter((r) => r.type === 'NORMAL' || r.type === 'REGULAR')
+          .sort((a, b) => a.order - b.order).map((r) => r.data).join('');
+        if (!dr.drawDate || digits.length !== g.n || !/^\d+$/.test(digits)) continue;
+        const d = etDate(dr.drawDate);
+        if (d >= US_SINCE) push(s, g.stream, [d, digits]);
+      }
+      if (!full || j.last || !(j.content || []).length) break;
+    }
+  }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+const pullKS = (ex) => pullGateway('gateway-web.loyalty.playonkansas.com', [
+  { id: 9, n: 3, stream: '3m', status: 'COMPLETE', extra: '&doublePlay=FALSE' },
+  { id: 10, n: 3, stream: '3e', status: 'COMPLETE', extra: '&doublePlay=FALSE' },
+], ex);
+const pullWV = (ex) => pullGateway('gateway.loyalty.wvlottery.com', [
+  { id: 9, n: 3, stream: '3e', status: 'PAYABLE' },
+  { id: 14, n: 4, stream: '4e', status: 'PAYABLE' },
+], ex);
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
@@ -702,6 +742,7 @@ async function pullOthers() {
     CA: () => pullCA(data.states.CA), LA: pullLA, WI: pullWI, DC: () => pullDC(data.states.DC),
     MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
     WA: () => pullWA(data.states.WA), CT: () => pullCT(data.states.CT),
+    KS: () => pullKS(data.states.KS), WV: () => pullWV(data.states.WV),
   };
   let added = 0;
   for (const [code, fn] of Object.entries(pulls)) {
@@ -723,7 +764,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
