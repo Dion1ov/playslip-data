@@ -164,6 +164,7 @@ const STATES = {
   WV: { name: 'West Virginia', games: { 3: 'Daily 3', 4: 'Daily 4' }, times: { e: 'Evening' } },
   SC: { name: 'South Carolina', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Midday', e: 'Evening' } },
   IA: { name: 'Iowa', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Midday', e: 'Evening' } },
+  OK: { name: 'Oklahoma', games: { 3: 'Pick 3' }, times: { e: 'Evening' } },
   DE: { name: 'Delaware', games: { 3: 'Play 3', 4: 'Play 4' }, times: { m: 'Day', e: 'Night' } },
 };
 
@@ -738,6 +739,9 @@ const pullKS = (ex) => pullGateway('gateway-web.loyalty.playonkansas.com', [
   { id: 9, n: 3, stream: '3m', status: 'COMPLETE', extra: '&doublePlay=FALSE' },
   { id: 10, n: 3, stream: '3e', status: 'COMPLETE', extra: '&doublePlay=FALSE' },
 ], ex);
+const pullOK = (ex) => pullGateway('gateway-web.oklottery.com', [
+  { id: 5, n: 3, stream: '3e', status: 'COMPLETE' },
+], ex);
 const pullWV = (ex) => pullGateway('gateway.loyalty.wvlottery.com', [
   { id: 9, n: 3, stream: '3e', status: 'PAYABLE' },
   { id: 14, n: 4, stream: '4e', status: 'PAYABLE' },
@@ -832,7 +836,7 @@ async function pullOthers() {
     CA: () => pullCA(data.states.CA), LA: pullLA, WI: pullWI, DC: () => pullDC(data.states.DC),
     MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
     WA: () => pullWA(data.states.WA), CT: () => pullCT(data.states.CT),
-    KS: () => pullKS(data.states.KS), WV: () => pullWV(data.states.WV),
+    KS: () => pullKS(data.states.KS), WV: () => pullWV(data.states.WV), OK: () => pullOK(data.states.OK),
     SC: () => pullSC(data.states.SC), IA: () => pullIA(data.states.IA),
   };
   let added = 0;
@@ -855,7 +859,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery results feed, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, Oklahoma Lottery results, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
