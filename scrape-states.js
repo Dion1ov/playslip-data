@@ -166,6 +166,7 @@ const STATES = {
   IA: { name: 'Iowa', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Midday', e: 'Evening' } },
   OK: { name: 'Oklahoma', games: { 3: 'Pick 3' }, times: { e: 'Evening' } },
   TS: { name: 'Tri-State (ME · NH · VT)', games: { 3: 'Pick 3', 4: 'Pick 4' }, times: { m: 'Day', e: 'Evening' } },
+  CO: { name: 'Colorado', games: { 3: 'Pick 3' }, times: { m: 'Midday', e: 'Evening' } },
   DE: { name: 'Delaware', games: { 3: 'Play 3', 4: 'Play 4' }, times: { m: 'Day', e: 'Night' } },
 };
 
@@ -853,6 +854,26 @@ async function pullTS() {
   return s;
 }
 
+// Colorado: the Winning History page on coloradolottery.com, "Since game
+// start", up to 1,000 drawings a page. Each row links to its drawing
+// (".../drawings/2026-12-07:EV/") and then shows the digits "7 - 3 - 8".
+async function pullCO(existing) {
+  const s = {};
+  const have = existing?.streams?.['3e']?.length || 0;
+  const full = BACKFILL || have < 500;
+  for (let page = 1; page <= (full ? 20 : 1); page++) {
+    const html = await getText(`https://www.coloradolottery.com/en/player-tools/winning-history/?game=pick3&timeframe=sincestart&page=${page}&page_size=${full ? 1000 : 100}`);
+    let got = 0;
+    for (const m of html.matchAll(/drawings\/(\d{4}-\d{2}-\d{2}):(MD|EV)\/[\s\S]{0,700}?(\d)\s*-\s*(\d)\s*-\s*(\d)/g)) {
+      if (m[1] >= US_SINCE) push(s, `3${m[2] === 'MD' ? 'm' : 'e'}`, [m[1], m[3] + m[4] + m[5]]);
+      got++;
+    }
+    if (!got) break;
+  }
+  if (!Object.keys(s).length) throw new Error('no rows');
+  return s;
+}
+
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
@@ -862,6 +883,7 @@ async function pullOthers() {
     MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
     WA: () => pullWA(data.states.WA), CT: () => pullCT(data.states.CT),
     KS: () => pullKS(data.states.KS), WV: () => pullWV(data.states.WV), OK: () => pullOK(data.states.OK), TS: pullTS,
+    CO: () => pullCO(data.states.CO),
     SC: () => pullSC(data.states.SC), IA: () => pullIA(data.states.IA),
   };
   let added = 0;
@@ -889,7 +911,7 @@ async function pullOthers() {
   }
   const lasts = Object.values(data.states).flatMap((st) => Object.values(st.streams).map((r) => r[0]?.[0])).filter(Boolean).sort();
   data.generated = lasts.at(-1) || data.generated;
-  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery past winning numbers, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, Oklahoma Lottery results, Maine Lottery (Tri-State) results, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
+  data.note = 'Official sources: NY State Open Data, Texas Lottery downloads, PA Lottery past winning numbers, Loto-Québec, Florida Lottery history files, NC Education Lottery downloads, Virginia Lottery downloads, NJ Lottery results, California Lottery results, Louisiana Lottery downloads, Wisconsin Lottery downloads, DC Lottery results, Missouri Lottery downloads, Mass Lottery results, Delaware Lottery results, Washington Lottery results, CT Lottery results, Kansas Lottery results, West Virginia Lottery results, Oklahoma Lottery results, Maine Lottery (Tri-State) results, Colorado Lottery winning history, SC Education Lottery searches, Iowa Lottery searches. Rows [date, digits], newest first.';
   fs.writeFileSync(US_PATH, JSON.stringify(data));
   console.log(`US: +${added} new`);
   return added;
