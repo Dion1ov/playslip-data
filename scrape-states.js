@@ -226,27 +226,16 @@ async function pullTX() {
   return s;
 }
 
-async function pullPA(existing) {
-  // Pennsylvania Lottery's printable Past Winning Numbers pages: one game and
-  // drawing per id, a whole year per page (id 1/2 PICK 3 Day/Evening, 3/4
-  // PICK 4, 5/6 PICK 5). Rows read "12/31/2025 2 2 1 Wild Ball: 2"; the Wild
-  // Ball is left out.
+async function pullPA() {
+  // Pennsylvania Lottery's new site (Dec 14 2026) dropped the printable past
+  // numbers pages (404). Its game pages read this public feed, one newest
+  // drawing per game and time, so each run adds whatever is new; the history
+  // already on file stays. The Wild Ball is a separate field and is left out.
   const s = {};
-  const have = existing?.streams?.['3e']?.length || 0;
-  const now = etNow();
-  const years = [];
-  if (BACKFILL || have < 500) for (let y = 2010; y <= now.getFullYear(); y++) years.push(y);
-  else { years.push(now.getFullYear()); if (now.getMonth() === 0) years.push(now.getFullYear() - 1); }
-  for (const [id, n, t] of [[1, 3, 'm'], [2, 3, 'e'], [3, 4, 'm'], [4, 4, 'e'], [5, 5, 'm'], [6, 5, 'e']]) {
-    for (const y of years) {
-      const html = await getText(`https://www.palottery.pa.gov/Games/Print-Past-Winning-Numbers.aspx?id=${id}&year=${y}&print=1`);
-      const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ');
-      const re = new RegExp(`(\\d{1,2})/(\\d{1,2})/(\\d{4})\\s+((?:\\d\\s+){${n - 1}}\\d)(?!\\s+\\d\\b)`, 'g');
-      for (const m of text.matchAll(re)) {
-        const d = iso(Number(m[3]), Number(m[1]), Number(m[2]));
-        if (d >= US_SINCE) push(s, `${n}${t}`, [d, m[4].replace(/\D/g, '')]);
-      }
-    }
+  for (const [n, t, when] of [[3, 'm', 'day'], [3, 'e', 'evening'], [4, 'm', 'day'], [4, 'e', 'evening'], [5, 'm', 'day'], [5, 'e', 'evening']]) {
+    const d = JSON.parse(await getText(`https://www.palottery.pa.gov/api/v1/lottery/games/pick${n}${when}/drawings/latest`));
+    const digits = (d?.mainNumbers || []).join('');
+    if (/^\d{4}-\d{2}-\d{2}$/.test(d?.date || '') && new RegExp(`^\\d{${n}}$`).test(digits)) push(s, `${n}${t}`, [d.date, digits]);
   }
   if (!Object.keys(s).length) throw new Error('no rows');
   return s;
@@ -966,7 +955,7 @@ async function pullAZ() {
 async function pullOthers() {
   const data = readJson(US_PATH, { generated: '', note: '', states: {} });
   const pulls = {
-    NY: pullNY, TX: pullTX, PA: () => pullPA(data.states.PA), QC: () => pullQC(data.states.QC),
+    NY: pullNY, TX: pullTX, PA: pullPA, QC: () => pullQC(data.states.QC),
     FL: pullFL, NC: pullNC, VA: pullVA, NJ: () => pullNJ(data.states.NJ),
     CA: () => pullCA(data.states.CA), LA: pullLA, WI: pullWI, DC: () => pullDC(data.states.DC),
     MO: pullMO, MA: () => pullMA(data.states.MA), DE: () => pullDE(data.states.DE),
